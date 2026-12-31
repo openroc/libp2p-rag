@@ -9,9 +9,8 @@ deduplicates, verifies every hit, and never passes through a central server.
 > **English (this file) | [中文版（README.zh-CN.md）](README.zh-CN.md)**
 >
 > Want to "publish your own corpus as a peer" or "issue a query"? Go straight to
-> **`.minimax/skills/p2p-rag-peer/SKILL.md`** (project-level skill: decision table + full serve/query flow +
-> output interpretation + troubleshooting). The same manual has a **readable in-repo copy** at
-> `docs/skill/p2p-rag-peer/` (the original and the copy must be maintained in sync).
+> **`docs/skill/p2p-rag-peer/SKILL.md`** (the peer-side manual: decision table + full serve/query flow +
+> output interpretation + troubleshooting). It is the single in-repo copy.
 
 ---
 
@@ -234,8 +233,7 @@ packages/node/                 P2P node runtime
 tools/                         Corpus factory, evaluators, report tools (see docs/experiments.md)
   fetch-model.ts               Fetch the embedding model snapshot (the one and only entry point) + hash and self-check
 fixtures/                      Test vectors shared by both sides (test-vectors / chunk-parity / chunk-fuzz)
-.minimax/skills/p2p-rag-peer/  **Original peer-side manual** (SKILL.md + protocol.md + troubleshooting.md; auto-loaded by the model side)
-docs/skill/p2p-rag-peer/       **In-repo copy** of the same manual (maintained in sync with the original)
+docs/skill/p2p-rag-peer/       **Peer-side manual** (SKILL.md + protocol.md + troubleshooting.md + embed-query.ts)
 docs/                          Design, progress, measurements, evaluation manual (see below)
 libp2p-notes/                  Reference copies of upstream libp2p files (see NOTICE.md)
 LICENSE / NOTICE.md            MIT license / third-party attribution
@@ -249,10 +247,9 @@ The documents in `docs/` are written in Chinese; this table states which languag
 
 | File | Content | Language |
 |---|---|---|
-| **`.minimax/skills/p2p-rag-peer/SKILL.md`** | **Peer-side manual (original, auto-loaded by the model side)**: capability boundary → decision table → serve flow → query flow → line-by-line output interpretation → troubleshooting | Chinese |
-| `docs/skill/p2p-rag-peer/` | **In-repo copy** of the same manual (SKILL.md + protocol.md + troubleshooting.md + embed-query.ts), so it can be reviewed together with `docs/`; **must be kept in sync with the original** | Chinese |
-| `.minimax/skills/p2p-rag-peer/references/protocol.md` | Protocol field table, the six error codes, advertisement fields, fingerprint formulas | Chinese |
-| `.minimax/skills/p2p-rag-peer/references/troubleshooting.md` | "Symptom → cause → action" for discovery / semantics / replica / security-boundary / Windows command-line issues | Chinese |
+| **`docs/skill/p2p-rag-peer/SKILL.md`** | **Peer-side manual**: capability boundary → decision table → serve flow → query flow → line-by-line output interpretation → troubleshooting | Chinese |
+| `docs/skill/p2p-rag-peer/references/protocol.md` | Protocol field table, the six error codes, advertisement fields, fingerprint formulas | Chinese |
+| `docs/skill/p2p-rag-peer/references/troubleshooting.md` | "Symptom → cause → action" for discovery / semantics / replica / security-boundary / Windows command-line issues | Chinese |
 | `docs/p2p-rag-design.md` | Main design document (approach / protocol / roadmap / kill criteria) | Chinese |
 | `docs/contracts/retrieval-contract.md` | Cross-language shared contract (the single alignment basis for TS ↔ Python) | Chinese |
 | `docs/progress.md` | Development progress tracker (updated once per work round) | Chinese |

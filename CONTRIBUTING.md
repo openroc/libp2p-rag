@@ -35,10 +35,10 @@ breaks, the TS chunker no longer matches the corpus factory — treat that as a 
 | `tools/` | Corpus factory (Python), the model fetcher (TypeScript), diagnostics. |
 | `fixtures/` | Test vectors shared by the TS and Python sides — both sides must consume the **same** files. |
 | `docs/` | Design, progress, measurements, caveats, experiment manual (written in Chinese). |
-| `.minimax/skills/p2p-rag-peer/` | The peer-side manual (original). `docs/skill/p2p-rag-peer/` is an in-repo copy. |
+| `docs/skill/p2p-rag-peer/` | The peer-side manual — the single in-repo copy (SKILL.md + protocol.md + troubleshooting.md + embed-query.ts). |
 
-**The original and the copy of the skill manual must be kept in sync.** If you edit one, edit the other in the same
-commit — a divergent copy is worse than no copy.
+**The peer-side manual lives in exactly one place: `docs/skill/p2p-rag-peer/`.** There is no second copy to keep in
+sync — edit that one directly.
 
 ## Rules that are not negotiable
 

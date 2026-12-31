@@ -4,7 +4,7 @@ contact_links:
     url: https://github.com/openroc/libp2p-rag/discussions
     about: Ask a question, share a use case, or discuss a protocol idea before opening an issue.
   - name: Peer-side manual (how to serve / how to query)
-    url: https://github.com/openroc/libp2p-rag/blob/main/.minimax/skills/p2p-rag-peer/SKILL.md
+    url: https://github.com/openroc/libp2p-rag/blob/main/docs/skill/p2p-rag-peer/SKILL.md
     about: Step-by-step guide for running a holder node or issuing a query — check this first, it covers most questions.
   - name: Known boundaries and caveats
     url: https://github.com/openroc/libp2p-rag/blob/main/docs/caveats.md

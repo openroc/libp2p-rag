@@ -8,8 +8,8 @@
 客户端跨域扇出查询、合并去重、逐条校验，全程**不经过中心服务器**。
 
 > 想「作为 peer 把自己的语料挂上来」或「发起一次查询」，直接看
-> **`.minimax/skills/p2p-rag-peer/SKILL.md`**（项目级 skill：决策表 + serve/query 全流程 + 输出解读 + 故障速查）。
-> 同一份手册在仓库里的**可读副本**在 `docs/skill/p2p-rag-peer/`（原件与副本须同步维护）。
+> **`docs/skill/p2p-rag-peer/SKILL.md`**（peer 侧接入手册：决策表 + serve/query 全流程 + 输出解读 + 故障速查）。
+> 该手册在仓库里**只此一份**。
 
 ---
 
@@ -225,8 +225,7 @@ packages/node/                 P2P 节点运行时
 tools/                         语料工厂、评测器、报告工具（见 docs/experiments.md）
   fetch-model.ts               取嵌入模型快照（唯一入口）+ 哈希校验 + 自检
 fixtures/                      双侧共享的测试向量（test-vectors / chunk-parity / chunk-fuzz）
-.minimax/skills/p2p-rag-peer/  **peer 侧接入手册原件**（SKILL.md + protocol.md + troubleshooting.md；模型侧自动加载）
-docs/skill/p2p-rag-peer/       同一份手册的**仓库内副本**（与原件同步维护）
+docs/skill/p2p-rag-peer/       **peer 侧接入手册**（SKILL.md + protocol.md + troubleshooting.md + embed-query.ts）
 docs/                          设计、进度、实测、评测手册（见下）
 libp2p-notes/                  上游 libp2p 文件的参考拷贝（见 NOTICE.md）
 LICENSE / NOTICE.md            MIT 许可证 / 第三方出处声明
@@ -240,10 +239,9 @@ LICENSE / NOTICE.md            MIT 许可证 / 第三方出处声明
 
 | 文件 | 内容 |
 |---|---|
-| **`.minimax/skills/p2p-rag-peer/SKILL.md`** | **peer 侧接入手册（原件，模型侧自动加载）**：能力边界 → 决策表 → serve 流程 → query 流程 → 输出逐行解读 → 故障速查 |
-| `docs/skill/p2p-rag-peer/` | 同一份手册的**仓库内副本**（SKILL.md + protocol.md + troubleshooting.md + embed-query.ts），便于与 `docs/` 一起评审；**与原件须同步维护** |
-| `.minimax/skills/p2p-rag-peer/references/protocol.md` | 协议字段表、六个错误码、公告字段、指纹计算式 |
-| `.minimax/skills/p2p-rag-peer/references/troubleshooting.md` | 发现类 / 口径类 / 副本类 / 安全边界 / Windows 命令层面的「症状 → 原因 → 处置」 |
+| **`docs/skill/p2p-rag-peer/SKILL.md`** | **peer 侧接入手册**：能力边界 → 决策表 → serve 流程 → query 流程 → 输出逐行解读 → 故障速查 |
+| `docs/skill/p2p-rag-peer/references/protocol.md` | 协议字段表、六个错误码、公告字段、指纹计算式 |
+| `docs/skill/p2p-rag-peer/references/troubleshooting.md` | 发现类 / 口径类 / 副本类 / 安全边界 / Windows 命令层面的「症状 → 原因 → 处置」 |
 | `docs/p2p-rag-design.md` | 主设计文档（方案 / 协议 / 路线图 / Kill Criteria） |
 | `docs/contracts/retrieval-contract.md` | 跨语言共享契约（TS ↔ Python 的唯一对齐依据） |
 | `docs/progress.md` | 开发进度跟踪表（每轮工作更新一次） |

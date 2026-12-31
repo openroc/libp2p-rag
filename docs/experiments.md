@@ -1,7 +1,7 @@
 # 评测与实验手册
 
 > 本文件是**开发者**口径：怎么造语料、怎么造评测集、怎么跑评测、怎么造攻击、怎么汇总报告。
-> 面向**使用者**的操作手册在 `.minimax/skills/p2p-rag-peer/SKILL.md`；README 只讲功能与最短路径
+> 面向**使用者**的操作手册在 `docs/skill/p2p-rag-peer/SKILL.md`；README 只讲功能与最短路径
 > （`README.md` 为英文版，中文版见 `README.zh-CN.md`，两份内容一致）。
 
 ---

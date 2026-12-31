@@ -4,10 +4,9 @@ description: 在 libp2p-rag 项目里以 peer 节点身份接入 P2P 分布式 R
 agent_created: true
 ---
 
-> **本文件是项目内副本**（便于在仓库里直接查阅、与 `docs/` 其余文档一起评审）。
-> **模型侧自动加载的原件在 `.minimax/skills/p2p-rag-peer/`** —— 两份内容必须同步维护：
-> 改了一份，另一份也要改（原件优先，改完后同步到这里）。
-> 命令行示例里的脚本路径按**本副本**的位置写；原件里同一脚本在 `.minimax/skills/p2p-rag-peer/scripts/`。
+> **本文件是本手册在仓库里的唯一一份**（位于 `docs/skill/p2p-rag-peer/`，便于与 `docs/` 其余文档一起评审）。
+> 此前仓库里另有一份项目级 skill 原件 `.minimax/skills/p2p-rag-peer/`，已于第 25 轮删除，**不再维护第二份副本**。
+> 命令行示例里的脚本路径按**本文件**的位置写（`docs/skill/p2p-rag-peer/scripts/embed-query.ts`）。
 
 # 作为 peer 的 Agent 如何使用 p2p-rag
 

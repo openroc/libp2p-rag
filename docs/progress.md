@@ -3,7 +3,13 @@
 > **本文件是开发进度跟踪表，每完成一轮工作就更新一次。**
 > 口径基准：`docs/p2p-rag-design.md`（方案设计）与其 §8 分阶段路线。
 > 实测数字一律来自本机真实运行（真实 libp2p/TCP、真实语料），**不接受估算模型输出冒充实测**。
-> 最后更新：2026-12-31（第 24 轮 —— **开源工程化收尾**：
+> 最后更新：2026-12-31（第 25 轮 —— **删除项目级 skill 原件，只留仓库内一份手册**：
+> 删除 `.minimax/skills/p2p-rag-peer/`（原件），手册只剩 `docs/skill/p2p-rag-peer/` 一份；
+> 同步修正 README 双语 / `CONTRIBUTING.md` / `docs/experiments.md` / issue 模板里的全部指向；
+> **副作用**：本项目不再被 MCode 自动装载 `p2p-rag-peer` skill，手册仍可按路径读；
+> **无代码逻辑改动、无协议口径变更、无实测数字变更**）
+>
+> 上一轮（第 24 轮 —— **开源工程化收尾**：
 > ① 新增 `tools/fetch-model.ts` 作为取嵌入模型的**唯一入口**（6 文件钉死 SHA256 + 镜像回退 + 实跑自检）；
 > ② yanbao 路径参数化（新增 `tools/py-contract/paths.py`，CLI → 环境变量 → 仓库同级目录，**显式无效即报错不静默回退**），
 > `docs/` 里的本机绝对路径全部洗掉；
@@ -126,13 +132,14 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 | P2-4 ≥50 节点规模化 | ❌ 未做 | — | 本轮仍为 8 节点同机回环 |
 | Phase 3 计量结算 / 私有子网 / MCP 封装 | ❌ 未做 | — | — |
 | §7.5 商业可行性 | ❌ 未做 | — | 谁付钱 / 为什么不用中心 API / 谁做治理 |
-| **peer 侧接入 Skill 文档** | ✅ 完成 | `.minimax/skills/p2p-rag-peer/`（SKILL.md + references/protocol.md + references/troubleshooting.md + scripts/embed-query.ts） | 面向「Agent 如何作为 peer 接入本网络」的操作手册；**本轮无代码逻辑改动、无协议口径变更** |
-| **第三方 peer 自带语料接入（通用导入路径）** | ✅ 完成 | `packages/node/src/import_corpus.ts` + `packages/node/src/cli.ts import` + `packages/node/test/import_corpus.test.ts`（10 条）+ `.minimax/skills/p2p-rag-peer/SKILL.md` §9 | records（自带向量/自家模型）与 docs（原始文档 + 本地模型）两种输入；`chunk_id`/`embed_fp`/`chunker_fp` 一律重算推导，写盘后按服务端路径自检；**不改协议、不改既有核心口径** |
+| **peer 侧接入 Skill 文档** | ✅ 完成 | `docs/skill/p2p-rag-peer/`（SKILL.md + references/protocol.md + references/troubleshooting.md + scripts/embed-query.ts） | 面向「Agent 如何作为 peer 接入本网络」的操作手册；原项目级 skill 原件 `.minimax/skills/p2p-rag-peer/` 已于第 25 轮删除，**仓库内只剩这一份**；**无代码逻辑改动、无协议口径变更** |
+| **第三方 peer 自带语料接入（通用导入路径）** | ✅ 完成 | `packages/node/src/import_corpus.ts` + `packages/node/src/cli.ts import` + `packages/node/test/import_corpus.test.ts`（10 条）+ `docs/skill/p2p-rag-peer/SKILL.md` §9 | records（自带向量/自家模型）与 docs（原始文档 + 本地模型）两种输入；`chunk_id`/`embed_fp`/`chunker_fp` 一律重算推导，写盘后按服务端路径自检；**不改协议、不改既有核心口径** |
 | **README 重构 + 文档分层** | ✅ 完成 | `README.md`（1002 行 → 245 行，只讲功能与用法）+ `docs/results.md` / `docs/caveats.md` / `docs/experiments.md`（新建）| 进展与实测数字、实验评测流程、口径陷阱三类内容全部移出 README；**无代码逻辑改动、无协议口径变更、无实测数字变更** |
-| **peer 侧接入手册的项目内副本** | ✅ 完成 | `docs/skill/p2p-rag-peer/`（SKILL.md + references/protocol.md + references/troubleshooting.md + scripts/embed-query.ts），原件 `.minimax/skills/p2p-rag-peer/` 保留 | 手册在仓库里可直接读可评审，副本脚本**独立可跑**（实跑验证）；原件与副本**须同步维护** |
+| **peer 侧接入手册的项目内副本** | ✅ 完成 | `docs/skill/p2p-rag-peer/`（SKILL.md + references/protocol.md + references/troubleshooting.md + scripts/embed-query.ts）；**原件 `.minimax/skills/p2p-rag-peer/` 已于第 25 轮删除** | 手册在仓库里可直接读可评审，脚本**独立可跑**（实跑验证）；现在**只有这一份**，不再有「两份须同步」的维护负担 |
 | **README 双语化（英文主文件 + 中文保留）** | ✅ 完成 | `README.md`（英文版）+ `README.zh-CN.md`（中文版，内容一致） | README 改为英文以对外可读；中文版另存保留不丢失；文档索引表标注各文档语言；**无代码逻辑改动、无协议口径变更、无实测数字变更** |
 | **发布为 GitHub 公开库** | ✅ 完成 | `LICENSE`（MIT）+ `NOTICE.md` + `libp2p-notes/` 三个文件补许可头；远端 `openroc/libp2p-rag`（public） | 补齐许可证与第三方出处；公开前完成敏感信息/大文件/真实语料审计；**无代码逻辑改动、无协议口径变更** |
 | **开源工程化收尾（取模型入口 / 路径参数化 / CI / 社区 / v0.1.0）** | ✅ 完成 | `tools/fetch-model.ts` + `tools/py-contract/paths.py` + `.github/workflows/ci.yml` + `SECURITY.md`/`CONTRIBUTING.md`/`CODE_OF_CONDUCT.md` + issue 模板 + tag `v0.1.0` | 取模型只有一个入口；yanbao 路径不再硬编码本机绝对路径；CI 门禁含 yanbao **实时差分**；Discussions 已开；**无代码逻辑改动、无协议口径变更、无实测数字变更** |
+| **删除项目级 skill 原件（手册只留 docs 一份）** | ✅ 完成 | 删除 `.minimax/skills/p2p-rag-peer/`（原件）+ 全部指向修正（README 双语 / `CONTRIBUTING.md` / `docs/experiments.md` / issue 模板） | 手册在仓库里只剩 `docs/skill/p2p-rag-peer/` 一份，不再有「两份须同步」的维护负担；**副作用**：本项目不再被 MCode 自动装载该 skill；**无代码逻辑改动、无协议口径变更、无实测数字变更** |
 
 ---
 
@@ -173,6 +180,46 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 ---
 
 ## 4. 轮次记录
+
+### 第 25 轮 — 删除项目级 skill 原件，手册只留仓库内一份
+
+**要回答的问题**：用户说「`.minimax/skills/p2p-rag-peer` 这个已经 copy 到 docs 里了，可以删除掉了」
+—— 即删掉项目级 skill 原件，只保留 `docs/skill/p2p-rag-peer/` 副本。
+
+**删除前的完整性核对（实测，不是靠记忆）**
+
+| 文件 | 原件 vs 副本 | 结论 |
+|---|---|---|
+| `references/protocol.md` | SHA256 **IDENTICAL** | 一致 |
+| `references/troubleshooting.md` | SHA256 **IDENTICAL** | 一致 |
+| `SKILL.md` | DIFFER：副本比原件**多 4 行头部说明块** + 脚本路径改成 `docs/skill/p2p-rag-peer/scripts/embed-query.ts` | 副本内容**完整，无缺失** |
+| `scripts/embed-query.ts` | DIFFER：两份各自自洽（副本里 `../../../../packages/node/src/embed.ts` 上溯 4 层 = 仓库根，路径正确） | 副本**可独立运行** |
+
+⇒ 副本已是超集，删除原件**不丢任何信息**。
+
+**本轮落点**
+
+| 项 | 内容 |
+|---|---|
+| 删除 | `.minimax/skills/p2p-rag-peer/`（4 文件）+ 空目录 `.minimax/skills/`、`.minimax/`（已从工作区移除，并从 git 索引删除） |
+| 手册头部 | `docs/skill/p2p-rag-peer/SKILL.md` 的 4 行说明块改为「本文件是唯一一份」，删掉「原件在 `.minimax/…`」「两份须同步」「原件优先」等已失效表述 |
+| 引用修正 | `README.md`（顶部导读 + 目录树 + 文档索引表）、`README.zh-CN.md`（同 3 处）、`CONTRIBUTING.md`（目录表 + 「两份须同步」段落）、`docs/experiments.md`（第 4 行）、`.github/ISSUE_TEMPLATE/config.yml`（手册 URL 改指 `docs/skill/…`） |
+| 进度记录 | 本条目 + 头部「最后更新」+ §1 阶段表相关行改为「原件已删、只留 docs 一份」 |
+
+**已知副作用（必须让用户知道）**
+
+- 删除项目级 `.minimax/skills/` 后，MCode 在本项目**不再自动发现/装载 `p2p-rag-peer` skill**
+  （本会话 `available_skills` 里列出的那个就是它）。
+- 手册本身**没有丢**：仍在 `docs/skill/p2p-rag-peer/`，人可读，Agent 也可按路径直接读文件；
+  丢的只是「不用指路就自动挂载」这一层便利。
+- 历史轮次条目里出现的 `.minimax/skills/…` 路径**按历史记录保留不改**（那是当时事实）。
+
+**回归**：`npx tsc --noEmit` 0 错误、`npm test` 99/99 —— 本轮只动文档与文件位置，
+`docs/` 与 `.minimax/` 下的 `.ts` 本就不在 tsconfig `include` 内，代码面零影响。
+
+**本轮无代码逻辑改动、无协议口径变更、无实测数字变更。**
+
+---
 
 ### 第 24 轮 — 开源工程化收尾（取模型唯一入口 / 路径参数化 / CI / 社区文件 / v0.1.0）
 
