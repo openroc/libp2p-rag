@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# 同一分支只保留最新一次运行，取消旧的
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------- 主门禁
+  # 类型检查 + TS 测试 + Python 契约测试。三者全绿才算通过。
+  test:
+    name: typecheck + tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 类型检查（tsc --noEmit）
+        run: npx tsc --noEmit
+
+      - name: TS 测试
+        run: npm test
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Python 契约测试
+        run: python tools/py-contract/test_contract.py
+
+  # ------------------------------------------------------- 切块实时差分（实况）
+  # 拉 yanbao-mcp（公开仓）当语料工厂，用它的**真实**切块器与 TS 移植版逐块比对。
+  # 快照 fixture 是冻结的；这一条是活的 —— yanbao 改了切块逻辑能立刻发现。
+  live-diff:
+    name: live chunk diff (yanbao)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # yanbao-mcp 必须与本仓库同级（tools/py-contract/paths.py 的自动探测布局）
+      - name: 拉取 yanbao-mcp（语料工厂）
+        run: |
+          git clone --depth 1 https://github.com/openroc/py-yanbao-mcp.git ../yanbao-mcp
+          ls ../yanbao-mcp/yanbao/extractor.py
+
+      - name: 实时差分（100 组随机语料）
+        run: python tools/py-contract/diff_live.py --cases 100 --seed 42
