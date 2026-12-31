@@ -22,6 +22,12 @@
 3. `--topic-wait` 够不够（默认 3000 ms）？不够会显式告警「路由表未静默」。
 4. 是不是 A1 的共址惩罚？
 
+### A3b. `[bootstrap] 拨号失败 … Please pass a multibase decoder for strings that do not start with "1" or "Q"`
+- **症状**：所有 bootstrap 都拨号失败 → `routePeers=0 dhtPeers=0 candidates=0` → `[error] 域 X 没有可用 peer` + `unanswered=true`。
+- **原因**：把文档里的**占位符**（`<A>`、`<B>`、`<A 的 peer id>`）原样当 peer id 传进去了。尖括号内容不是合法 peer id，multibase 解不开。
+- **解法**：**bootstrap 不用带 peer id**——写 `/ip4/127.0.0.1/tcp/9101` 即可（实测 `candidates=2`、命中正常）。要精确寻址就补 `/p2p/<真实 peer id>`，peer id 从节点启动日志的 `[node] peer=...` 行复制。
+- 顺带：这正是 fail-closed 的正确表现——没有静默返回 `hits=[]`，而是明确报「没有可用 peer」并置 `unanswered=true`。
+
 ### A4. 「一收到第一条公告就返回」导致漏掉持有者
 - **规则**：客户端必须等到路由表静默一个完整公告周期（`max(--settle, 公告周期)`）。
 - **为什么**：各持有者按自己的周期重发公告，到达时刻不同。过早返回 ⇒ 只问到一个 peer ⇒ 去重/多副本场景漏掉其余持有者。
@@ -110,11 +116,13 @@ node packages/node/src/cli.ts gen-vector --corpus .demo-run/shared --topic 3 --o
 
 # 2) 起两个持有 shared 的节点（同一个副本组标识）
 node packages/node/src/cli.ts serve --corpus shared=.demo-run/shared --port 9101 --announce-interval 2000 --replica-group shared
-node packages/node/src/cli.ts serve --corpus shared=.demo-run/shared --port 9102 --announce-interval 2000 --replica-group shared --bootstrap /ip4/127.0.0.1/tcp/9101/p2p/<A>
+node packages/node/src/cli.ts serve --corpus shared=.demo-run/shared --port 9102 --announce-interval 2000 --replica-group shared --bootstrap /ip4/127.0.0.1/tcp/9101
 
 # 3) 查询（同时 bootstrap 两个节点）
-node packages/node/src/cli.ts query --domain shared --vector .demo-run/q-shared.json --k 5 --topic-wait 12000 --timeout 10000 --bootstrap <A> --bootstrap <B>
+node packages/node/src/cli.ts query --domain shared --vector .demo-run/q-shared.json --k 5 --topic-wait 12000 --timeout 10000 --bootstrap /ip4/127.0.0.1/tcp/9101 --bootstrap /ip4/127.0.0.1/tcp/9102
 ```
+
+> bootstrap **不必带 peer id**：`/ip4/127.0.0.1/tcp/9101` 即可（实测 `candidates=2`、命中正常）。要精确寻址就补全 `/p2p/<真实 peer id>`，peer id 从节点日志的 `[node] peer=...` 行取。
 
 期望输出特征：`routePeers=2 dhtPeers=2 candidates=2`、`可比对组数=1 多副本命中=5`、命中行 `replicas=2 replica_confirmed=true receipt=true content_verified=true`。
 

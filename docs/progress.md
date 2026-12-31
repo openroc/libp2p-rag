@@ -3,13 +3,13 @@
 > **本文件是开发进度跟踪表，每完成一轮工作就更新一次。**
 > 口径基准：`docs/p2p-rag-design.md`（方案设计）与其 §8 分阶段路线。
 > 实测数字一律来自本机真实运行（真实 libp2p/TCP、真实语料），**不接受估算模型输出冒充实测**。
-> 最后更新：2026-12-30（第 19 轮 —— **第三方 peer 自带语料接入**：补齐仓库缺失的通用语料导入路径
-> `packages/node/src/cli.ts import`（records / docs 两种输入）+ `packages/node/src/import_corpus.ts`
+> 最后更新：2026-12-31（第 19.1 轮 —— **文档 bootstrap 占位符事故**：占位符照抄即失败，改用不带 peer id 的 multiaddr；并完成仓库首次 git 提交）
+> 上一轮（第 19 轮）落地了 `packages/node/src/cli.ts import`（records / docs 两种输入）+ `packages/node/src/import_corpus.ts`
 > + 单测 10 条；用**真实第三方语料**（自带嵌入模型 / 原始文档）端到端实测了
 > 「导入 → serve → 查询」全链路，并实测确认三条硬约束：**快照自洽（缺切块参数 ⇒ 拒绝启动）**、
 > **embed_fp 一致才可跨 peer 检索**、**无向量语料显式拒答**；
 > 同时在 peer 侧 Skill 增补 §9「第三方 peer 自带语料接入（一步一步）」与踩坑清单 G 段。
-> **本轮不改协议、不改任何既有核心口径**，只新增独立工具 + 文档）
+> **不改协议、不改任何既有核心口径**，只新增独立工具 + 文档）
 >
 > 第 18 轮原始记录：2026-12-30（第 18 轮 —— **peer 侧接入 Skill 文档**：把「Agent 如何作为 peer 接入这个 P2P RAG 网络」
 > 固化成项目级 skill `.minimax/skills/p2p-rag-peer/`（SKILL.md + 协议参考 + 踩坑清单 + 真实语料查询向量脚本）；
@@ -204,6 +204,34 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 - 临时诊断脚本与造出来的第三方语料都放在 `.probe/`（**不进交付物**），本轮结束时已回收本轮新增的脚本与产物。
 
 **回归**：`npx tsc --noEmit` **0 错误**；`npm test` **99/99 全绿**（新增 10 条导入单测，其余 89 条逐位不变）。
+
+---
+
+### 第 19.1 轮 — 文档 bootstrap 占位符事故（真实用户踩中并修掉）
+
+**触发**：用户照着 SKILL.md 的示例跑 query，**原样抄下了占位符** `--bootstrap /ip4/127.0.0.1/tcp/9101/p2p/<A>`，
+结果 libp2p 报 `Please pass a multibase decoder for strings that do not start with "1" or "Q"` ⇒ 两个 bootstrap 全拨号失败
+⇒ `routePeers=0 dhtPeers=0 candidates=0` ⇒ `[error] 域 shared 没有可用 peer` ⇒ `unanswered=true`。
+
+**根因**（不是 bug，是文档缺陷）：文档用 `<A>` / `<B>` 表示「待填的 peer id」，但尖括号内容**不是合法 peer id**，
+读者照抄即必然失败；且文档没给出「peer id 从哪来」的抓取路径。
+
+**实测结论（可写进操作手册的新事实）**：`--bootstrap` **不必带 peer id** ——
+`/ip4/127.0.0.1/tcp/9101` 即可正常拨号、发现与检索（实测 `routePeers=2 dhtPeers=2 candidates=2`、`hits=3`、`unanswered=false`）；
+带完整 `/p2p/<真实 peer id>` 同样可行，peer id 取自 serve 启动日志的 `[node] peer=...` 行。
+
+**本轮改动（纯文档 + 一条 gitignore）**
+- `SKILL.md` §2.2 / §3.2 / §9：bootstrap 示例全部去掉占位符，改为不带 peer id 的写法，并加「怎么写 bootstrap」提示块
+  （含「切勿照抄占位符」与失败症状）。
+- `references/troubleshooting.md`：新增 **A3b**（占位符导致 multibase 解不开 ⇒ `candidates=0`），
+  F 段自检序列的 bootstrap 同步去占位符。
+- `README.md` 两处 `--bootstrap …/p2p/<peerId>` 改为 `/ip4/127.0.0.1/tcp/9001`，并加同一句提示。
+- `.gitignore`：补 `.demo-run/`（端到端演示产物，29 MB；此前未忽略，会把 3 份 10 MB 的 `chunks.jsonl` 带进首次提交）。
+- **未改任何源码**，未改协议与既有口径。
+
+**顺带的验证**：本次为该仓库 `git init` + 首次提交（69 文件 / 24152 行，提交号 `1d50363`，分支 `main`，未配 remote、未推送）。
+
+**回归**：本轮只改文档与 `.gitignore`，未触碰 `packages/**` ⇒ `npm test` 99/99 与 `tsc --noEmit` 0 错误沿用上一轮结果，未重跑。
 
 ---
 

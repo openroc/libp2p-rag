@@ -67,8 +67,12 @@ node packages/node/src/cli.ts serve `
   --port 9102 `
   --announce-interval 2000 `
   --replica-group shared `
-  --bootstrap /ip4/127.0.0.1/tcp/9101/p2p/<A 的 peer id>
+  --bootstrap /ip4/127.0.0.1/tcp/9101
 ```
+
+> **bootstrap 怎么写**：`--bootstrap` 接受**不带 peer id 的 TCP multiaddr**（如 `/ip4/127.0.0.1/tcp/9101`），实测可正常拨号与发现。
+> 需要精确寻址时用全量 multiaddr `/ip4/127.0.0.1/tcp/9101/p2p/<真实 peer id>`，peer id 取自节点启动日志的 `[node] peer=...` 行。
+> **切勿照抄占位符**（如 `<A>`、`<A 的 peer id>`）：那是文档标记，不是可解析的 peer id，原样传入会报 `Please pass a multibase decoder for strings that do not start with "1" or "Q"`，表现为两个 bootstrap 全拨号失败 → `candidates=0` → `unanswered=true`。
 
 参数语义：
 
@@ -119,8 +123,8 @@ node packages/node/src/cli.ts query `
   --k 5 `
   --topic-wait 12000 `
   --timeout 10000 `
-  --bootstrap /ip4/127.0.0.1/tcp/9101/p2p/<A> `
-  --bootstrap /ip4/127.0.0.1/tcp/9102/p2p/<B>
+  --bootstrap /ip4/127.0.0.1/tcp/9101 `
+  --bootstrap /ip4/127.0.0.1/tcp/9102
 ```
 
 | 参数 | 默认 | 说明 |
@@ -303,7 +307,7 @@ node packages/node/src/cli.ts query `
   --domain acme-rag-v1 `
   --vector q.json `
   --k 3 --topic-wait 12000 --timeout 10000 `
-  --bootstrap /ip4/127.0.0.1/tcp/9105/p2p/<peer id>
+  --bootstrap /ip4/127.0.0.1/tcp/9105
 ```
 
 - **查询向量必须与服务端同口径**：仓库 bge 口径用 `scripts/embed-query.ts` 生成；

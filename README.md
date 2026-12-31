@@ -797,12 +797,14 @@ node packages/node/src/cli.ts gen-vector --corpus corpus/demo-alpha --topic 0 --
 
 # 独立 query 进程
 node packages/node/src/cli.ts query --domain alpha --vector corpus/q.json \
-  --bootstrap /ip4/127.0.0.1/tcp/9001/p2p/<peerId> --settle 1500 --topic-wait 5000
+  --bootstrap /ip4/127.0.0.1/tcp/9001 --settle 1500 --topic-wait 5000
 
 # 同一查询切响应模式（full / snippet / idscore）
 node packages/node/src/cli.ts query --domain alpha --vector corpus/q.json \
-  --response-mode idscore --bootstrap /ip4/127.0.0.1/tcp/9001/p2p/<peerId>
+  --response-mode idscore --bootstrap /ip4/127.0.0.1/tcp/9001
 ```
+
+> `--bootstrap` 不必带 peer id（`/ip4/127.0.0.1/tcp/9001` 即可）。要精确寻址时补 `/p2p/<真实 peer id>`，peer id 取自 serve 启动日志的 `[node] peer=...` 行。
 
 > `--response-mode` 缺省 `full`（回原文，老行为）；非法值**显式报错退出**，不静默回落。
 > `idscore` 模式命中会带 `[warning] …未做内容级校验…` —— 这不是故障，是口径限制：
