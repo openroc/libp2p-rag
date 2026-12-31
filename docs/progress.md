@@ -3,7 +3,16 @@
 > **本文件是开发进度跟踪表，每完成一轮工作就更新一次。**
 > 口径基准：`docs/p2p-rag-design.md`（方案设计）与其 §8 分阶段路线。
 > 实测数字一律来自本机真实运行（真实 libp2p/TCP、真实语料），**不接受估算模型输出冒充实测**。
-> 最后更新：2026-12-31（第 23 轮 —— **发布为 GitHub 公开库**：
+> 最后更新：2026-12-31（第 24 轮 —— **开源工程化收尾**：
+> ① 新增 `tools/fetch-model.ts` 作为取嵌入模型的**唯一入口**（6 文件钉死 SHA256 + 镜像回退 + 实跑自检）；
+> ② yanbao 路径参数化（新增 `tools/py-contract/paths.py`，CLI → 环境变量 → 仓库同级目录，**显式无效即报错不静默回退**），
+> `docs/` 里的本机绝对路径全部洗掉；
+> ③ 配 GitHub Actions CI（`tsc` + `npm test` + Python 契约 9/9，外加克隆公开 yanbao 仓的**实时差分** job）；
+> ④ 补 `SECURITY.md` / `CONTRIBUTING.md` / `CODE_OF_CONDUCT.md` / issue 模板，**开启 Discussions**；
+> ⑤ 版本号 0.0.1 → **0.1.0**，打 tag `v0.1.0` 并发 GitHub release；
+> **无代码逻辑改动、无协议口径变更、无实测数字变更**）
+>
+> 上一轮（第 23 轮 —— **发布为 GitHub 公开库**：
 > 新增 `LICENSE`（MIT）与 `NOTICE.md`（第三方出处声明），`libp2p-notes/` 三个上游拷贝文件补许可头；
 > 公开前完成敏感信息审计（无密钥、无真实语料、无大文件入库）；仓库推送至 `openroc/libp2p-rag`（public）；
 > **无代码逻辑改动、无协议口径变更、无实测数字变更**）
@@ -123,6 +132,7 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 | **peer 侧接入手册的项目内副本** | ✅ 完成 | `docs/skill/p2p-rag-peer/`（SKILL.md + references/protocol.md + references/troubleshooting.md + scripts/embed-query.ts），原件 `.minimax/skills/p2p-rag-peer/` 保留 | 手册在仓库里可直接读可评审，副本脚本**独立可跑**（实跑验证）；原件与副本**须同步维护** |
 | **README 双语化（英文主文件 + 中文保留）** | ✅ 完成 | `README.md`（英文版）+ `README.zh-CN.md`（中文版，内容一致） | README 改为英文以对外可读；中文版另存保留不丢失；文档索引表标注各文档语言；**无代码逻辑改动、无协议口径变更、无实测数字变更** |
 | **发布为 GitHub 公开库** | ✅ 完成 | `LICENSE`（MIT）+ `NOTICE.md` + `libp2p-notes/` 三个文件补许可头；远端 `openroc/libp2p-rag`（public） | 补齐许可证与第三方出处；公开前完成敏感信息/大文件/真实语料审计；**无代码逻辑改动、无协议口径变更** |
+| **开源工程化收尾（取模型入口 / 路径参数化 / CI / 社区 / v0.1.0）** | ✅ 完成 | `tools/fetch-model.ts` + `tools/py-contract/paths.py` + `.github/workflows/ci.yml` + `SECURITY.md`/`CONTRIBUTING.md`/`CODE_OF_CONDUCT.md` + issue 模板 + tag `v0.1.0` | 取模型只有一个入口；yanbao 路径不再硬编码本机绝对路径；CI 门禁含 yanbao **实时差分**；Discussions 已开；**无代码逻辑改动、无协议口径变更、无实测数字变更** |
 
 ---
 
@@ -163,6 +173,81 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 ---
 
 ## 4. 轮次记录
+
+### 第 24 轮 — 开源工程化收尾（取模型唯一入口 / 路径参数化 / CI / 社区文件 / v0.1.0）
+
+**要回答的问题**：用户问「还有什么没有做？」，盘点出公开库自身的欠债清单，随后指令
+「按照建议顺序开始执行」—— 按 6 步顺序逐条落地。
+
+**第 23.5 轮盘点出的欠债清单**（本轮逐条处理）：无 CI、无取模型脚本、yanbao 路径硬编码、
+无 tag/release、无社区文件、Discussions 关、冷发现未测（本轮仍未测）。
+
+**本轮 6 步与落点**
+
+| 步 | 内容 | 落点 |
+|---|---|---|
+| ① | 取模型脚本（唯一入口） | `tools/fetch-model.ts`：6 个文件各自钉死 SHA256 + 端点回退 + 幂等 + **实跑自检**；README 双语给出唯一入口 |
+| ② | yanbao 路径参数化 + 洗本机绝对路径 | `tools/py-contract/paths.py`（新增）+ 5 个 Python 工具改造 + `docs/` 5 处本机路径 |
+| ③ | CI 门禁 | `.github/workflows/ci.yml`：`tsc` + `npm test` + Python 契约 + **yanbao 实时差分** job |
+| ④ | 社区文件 | `SECURITY.md` / `CONTRIBUTING.md` / `CODE_OF_CONDUCT.md` / issue 模板 / **Discussions 开启** |
+| ⑤ | 版本与发布 | 版本号 0.0.1 → **0.1.0**（`package.json` + `package-lock.json` 根节点 + `packages/node/package.json`），打 tag `v0.1.0` + GitHub release |
+| ⑥ | 进度记录 | 本条目 + 头部「最后更新」+ §1 阶段表新增一行 |
+
+**① 取模型脚本的关键事实（实测）**
+
+- 上游权重源 = `Xenova/bge-small-zh-v1.5` 的 **fp32** `onnx/model.onnx`（94,851,877 B）；
+  **BAAI 官方仓没有 `onnx/` 目录**（实测 404）⇒ 量化/fp16 变体产出的向量与语料快照对不上，
+  正是本项目要防的「同一指纹、不同含义」的静默故障。
+- 端点回退顺序 `HF_ENDPOINT` → `huggingface.co` → `hf-mirror.com`，**逐文件回退 + 成功端点粘性**；
+  本机直连 `huggingface.co` **超时**，靠 `hf-mirror.com` 兜住。
+- 自检（默认开）：用定案嵌入口径跑探针文本 `'p2p-rag 模型自检探针 2026'`，
+  比对向量 sha256 `1dd8e420b8ed01692b06339be0c051e276bba743718562223f0b6a91da838046`（dim=512）
+  与 `embed_fp` `7185f2b7763eacd3`，**全对才算就绪**，任一不符退出码 1。
+
+**② 路径参数化的口径决定**
+
+解析优先级 = **命令行参数 → 环境变量 → 仓库同级目录 `<父目录>/yanbao-mcp`**；
+**显式指定的路径无效时直接报错，不静默回退**（用户点名了 A 目录却悄悄读 B 目录，比报错难查得多）。
+解析不到 ⇒ 显式报错 + `missing_hint()` 提示三种配法。
+
+**本轮产出**
+
+| 文件 | 状态 | 作用 |
+|---|---|---|
+| `tools/fetch-model.ts` | 新建 | 取模型的唯一入口（零第三方依赖，Node 内置 fetch/crypto/fs） |
+| `tools/py-contract/paths.py` | 新建 | yanbao 仓库根 / SQLite 路径的唯一解析入口 |
+| `tools/export_corpus.py` | 更新 | 删掉硬编码路径常量；新增 `--yanbao-root` / `--db` |
+| `tools/py-contract/make_fixtures.py` / `diff_live.py` | 更新 | 同上；`diff_live.py` 补 `--yanbao-root`（此前调用的是旧签名，不改会直接 TypeError） |
+| `tools/diagnose_vector_text.py` / `diagnose_vector_granularity.py` | 更新 | 同上 |
+| `.github/workflows/ci.yml` | 新建 | 两个 job：`test`（门禁）与 `live-diff`（克隆公开仓 `openroc/py-yanbao-mcp` 做实时差分） |
+| `SECURITY.md` / `CONTRIBUTING.md` / `CODE_OF_CONDUCT.md` | 新建 | 私下报告漏洞的渠道与范围界定 / 开发与硬规矩 / 社区准则（Contributor Covenant 2.1） |
+| `.github/ISSUE_TEMPLATE/*.yml` | 新建 | bug / feature 两条表单 + `config.yml`（指向 Discussions 与手册） |
+| `README.md` / `README.zh-CN.md` | 更新 | CI 徽章 + 「社区」章节 |
+| `package.json` / `package-lock.json` / `packages/node/package.json` | 更新 | 版本 0.0.1 → 0.1.0（**只改版本号，不改任何依赖**） |
+
+**口径纪律**：本轮**未改任何协议口径、未改任何既有核心逻辑、未改任何实测数字**；
+新增代码全部在 `tools/`（工具层）。CI 的 `live-diff` job 只做**只读**比较，
+对 `yanbao-mcp` 仓库**不做任何修改**（它仍是语料工厂与中心化基线）。
+
+**实测（本轮实跑，非估计）**
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| TypeScript 类型检查 | `npx tsc --noEmit` | 0 错误 |
+| TS 全量测试 | `npm test` | **99/99 pass, 0 fail** |
+| Python 契约测试 | `npm run test:py` | **9/9 OK** |
+| 切块实时差分 | `python tools/py-contract/diff_live.py --cases 50 --seed 42` | 50 组随机语料与 yanbao 真实切块器**逐块一致** |
+| fixture 重生成 | `python tools/py-contract/make_fixtures.py --yanbao-root …` | 3 个 fixture **逐字节不变**（git 无 diff） |
+| 导出冒烟 | `python tools/export_corpus.py --out … --fake 20` | 20 chunk / 20 vector，exit 0 |
+| 失败模式（无效 root） | `--yanbao-root <不存在目录>` | **显式报错 + exit 1**（不静默降级） |
+| 失败模式（无效 db） | `--db <不存在的 .db>` | **显式报错 + exit 1** |
+| 取模型（已有快照） | `node tools/fetch-model.ts --verify-only` | 6 文件哈希全一致 + 自检通过，exit 0 |
+| 取模型（全新下载） | `node tools/fetch-model.ts --out .probe/model-test` | 90.5 MB / 4s，自检通过（临时目录已回收） |
+
+**仍未做 / 仍未测**：**冷发现**（节点冷启动后互相发现）本轮仍未测；Tier1 隐私层、跨 NAT、
+capability token、≥50 节点规模化依旧未做（见 §1 阶段表）。
+
+---
 
 ### 第 23 轮 — 发布为 GitHub 公开库
 

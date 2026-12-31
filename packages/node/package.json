@@ -1,6 +1,6 @@
 {
   "name": "@p2p-rag/node",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "P2P 分布式 RAG 节点运行时（libp2p：gossipsub 公告 + LAN DHT 发现 + /p2p-rag/search/1.0.0）",
