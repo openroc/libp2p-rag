@@ -244,6 +244,10 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 | 取模型（已有快照） | `node tools/fetch-model.ts --verify-only` | 6 文件哈希全一致 + 自检通过，exit 0 |
 | 取模型（全新下载） | `node tools/fetch-model.ts --out .probe/model-test` | 90.5 MB / 4s，自检通过（临时目录已回收） |
 
+**CI 实跑结果（远端，非本地推断）**：`main` 与 tag `v0.1.0` 两次运行**均 success**；
+两个 job（`typecheck + tests` / `live chunk diff (yanbao)`）全绿 —— 即「克隆公开 yanbao 仓做 100 组实时差分」
+这条路在 ubuntu 上**确实跑得通**（本机是 Windows，未验证过 ubuntu 上的行为）。
+
 **仍未做 / 仍未测**：**冷发现**（节点冷启动后互相发现）本轮仍未测；Tier1 隐私层、跨 NAT、
 capability token、≥50 节点规模化依旧未做（见 §1 阶段表）。
 
