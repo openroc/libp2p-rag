@@ -3,7 +3,11 @@
 > **本文件是开发进度跟踪表，每完成一轮工作就更新一次。**
 > 口径基准：`docs/p2p-rag-design.md`（方案设计）与其 §8 分阶段路线。
 > 实测数字一律来自本机真实运行（真实 libp2p/TCP、真实语料），**不接受估算模型输出冒充实测**。
-> 最后更新：2026-12-31（第 19.1 轮 —— **文档 bootstrap 占位符事故**：占位符照抄即失败，改用不带 peer id 的 multiaddr；并完成仓库首次 git 提交）
+> 最后更新：2026-12-31（第 20 轮 —— **README 重构**：README 只保留「能做什么 / 怎么用」，
+> 原 README 里混杂的「各轮进展与实测数字」「实验评测流程」「口径陷阱」分别搬进
+> `docs/results.md`、`docs/experiments.md`、`docs/caveats.md`；**无代码逻辑改动、无协议口径变更**）
+>
+> 上一轮（第 19.1 轮）修正了**文档 bootstrap 占位符事故**：占位符照抄即失败，改用不带 peer id 的 multiaddr；并完成仓库首次 git 提交
 > 上一轮（第 19 轮）落地了 `packages/node/src/cli.ts import`（records / docs 两种输入）+ `packages/node/src/import_corpus.ts`
 > + 单测 10 条；用**真实第三方语料**（自带嵌入模型 / 原始文档）端到端实测了
 > 「导入 → serve → 查询」全链路，并实测确认三条硬约束：**快照自洽（缺切块参数 ⇒ 拒绝启动）**、
@@ -101,6 +105,7 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 | §7.5 商业可行性 | ❌ 未做 | — | 谁付钱 / 为什么不用中心 API / 谁做治理 |
 | **peer 侧接入 Skill 文档** | ✅ 完成 | `.minimax/skills/p2p-rag-peer/`（SKILL.md + references/protocol.md + references/troubleshooting.md + scripts/embed-query.ts） | 面向「Agent 如何作为 peer 接入本网络」的操作手册；**本轮无代码逻辑改动、无协议口径变更** |
 | **第三方 peer 自带语料接入（通用导入路径）** | ✅ 完成 | `packages/node/src/import_corpus.ts` + `packages/node/src/cli.ts import` + `packages/node/test/import_corpus.test.ts`（10 条）+ `.minimax/skills/p2p-rag-peer/SKILL.md` §9 | records（自带向量/自家模型）与 docs（原始文档 + 本地模型）两种输入；`chunk_id`/`embed_fp`/`chunker_fp` 一律重算推导，写盘后按服务端路径自检；**不改协议、不改既有核心口径** |
+| **README 重构 + 文档分层** | ✅ 完成 | `README.md`（1002 行 → 245 行，只讲功能与用法）+ `docs/results.md` / `docs/caveats.md` / `docs/experiments.md`（新建）| 进展与实测数字、实验评测流程、口径陷阱三类内容全部移出 README；**无代码逻辑改动、无协议口径变更、无实测数字变更** |
 
 ---
 
@@ -141,6 +146,40 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 ---
 
 ## 4. 轮次记录
+
+### 第 20 轮 — README 重构（功能与用法留在 README，其余进 docs）
+
+**要回答的问题**：用户要求「更新 README，README 主要介绍软件功能和怎么使用，其他内容放到 docs 里面」。
+复核发现原 README 有 **1002 行**，混杂了三类完全不同的内容 ——
+
+| 类别 | 原 README 位置 | 去向 |
+|---|---|---|
+| ①软件功能与用法 | 能力表 / 快速开始 / 命令参考 / 嵌入口径 | **留在 README**（并重写为按「能做什么 → 怎么跑 → 命令参考」组织）|
+| ②每轮开发进展与实测数字 | 「现状（各轮进展）」/「Phase 实测数字表」 | → `docs/results.md`（新建）+ 进展表本身留在 `docs/progress.md`（本文件）|
+| ③实验/评测流程与口径陷阱 | 「Phase 1/2 评测流程」/「重要提醒」 | → `docs/experiments.md`（新建）+ `docs/caveats.md`（新建）|
+
+**本轮产出**
+
+| 文件 | 状态 | 作用 |
+|---|---|---|
+| `README.md` | 覆盖重写（13373 B，1002 行 → 245 行） | 能做什么（能力表）/ 快速开始（demo 一条命令、手工两节点、发查询、自带语料接入）/ 命令行参考（node 与 core 两侧子命令 + 关键参数语义表）/ 嵌入口径 / 目录结构 / 文档索引 / 开发命令 / 已知边界 |
+| `docs/results.md` | 新建（16584 B） | 各阶段实测数字汇总：Phase 1 实测（召回三口径 / 延迟 / 字节 sweep）、Phase 2 降级召回、投毒抵抗（`full` 模式）、降级响应模式投毒、整域被控、真实语料规模 |
+| `docs/caveats.md` | 新建（14557 B） | 口径陷阱：报数必带口径（召回三口径 / 字节模式 + k′ / 投毒攻击面 + 响应模式 / `format_version` 变更 / 条目比例 vs 查询比例）、「看不见 ≠ 0」、fail-closed 适用边界（三条判据 + 两个前提 + 整域被控退化）、操作红线、嵌入与切块口径、尚未实测项 |
+| `docs/experiments.md` | 新建（11641 B） | 开发者向实验手册：常用命令速查、真实语料快照导出、Phase 1 评测集与嵌入定案、Phase 2 复制 R≥2、降级召回实测、投毒抵抗实测、评测器选项速查与 `format_version` 变更史、评测产出物清单 |
+| `docs/progress.md` | 更新 | 本条目 + 头部「最后更新」+ §1 阶段表新增一行 |
+
+**口径纪律（本轮未改任何数字）**
+
+- 所有实测数字**逐字搬运**，未重跑评测、未重新计算、未改口径；
+- 搬运过程中发现**一处既有数字不一致**（不是本轮引入）：字节 sweep 表记 `idscore` k′=3 = 5.5KB，
+  而设计文档 §7.4 的 prose 段写 5.7KB（另一套更早一轮的数：k′=3 = 5.7 / 12.7 / 17.9KB）。
+  ⇒ **不擅自判定谁对**，在 `docs/caveats.md` §1.2 显式标注「引用字节数必须注明来源与轮次，两套数字不可混用」。
+- README 中**保留了「切勿照抄文档里的占位符」的告警**（第 19.1 轮事故的教训），
+  并明确 `--bootstrap` **不必带 peer id**。
+
+**回归**：`npx tsc --noEmit` 0 错误；`npm test` 99/99（与第 19 轮基线一致，本轮无代码改动）。
+
+---
 
 ### 第 19 轮 — 第三方 peer 自带语料接入（补齐仓库缺失的通用导入路径）
 

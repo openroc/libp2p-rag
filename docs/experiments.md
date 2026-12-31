@@ -1,0 +1,246 @@
+# 评测与实验手册
+
+> 本文件是**开发者**口径：怎么造语料、怎么造评测集、怎么跑评测、怎么造攻击、怎么汇总报告。
+> 面向**使用者**的操作手册在 `.minimax/skills/p2p-rag-peer/SKILL.md`；README 只讲功能与最短路径。
+
+---
+
+## 0. 常用命令速查
+
+```bash
+# 类型检查 + 测试一条龙
+npm run check
+
+# TS 侧测试（必须是 glob 形式；目录形式在 Node 上跑不起来）
+npm test
+node --test "packages/core/test/*.test.ts"
+
+# 双侧一致性测试（纯标准库；本仓库 .venv 已装 pypdf 仅用于生成切块基准）
+.venv/Scripts/python.exe tools/py-contract/test_contract.py
+
+# 切块实时差分：现场比对 yanbao 真实切块器 vs TS 移植版
+.venv/Scripts/python.exe tools/py-contract/diff_live.py --cases 300 --seed 42
+
+# 重新生成测试向量（改动契约算法后必须执行）
+.venv/Scripts/python.exe tools/py-contract/make_fixtures.py
+
+# 管线冒烟（不需要真实语料）
+.venv/Scripts/python.exe tools/export_corpus.py --out corpus/fake --fake 50
+node packages/core/src/cli.ts verify corpus/fake
+
+# 部分向量化路径冒烟（每 3 条丢 1 条向量）
+.venv/Scripts/python.exe tools/export_corpus.py --out corpus/fake-partial --fake 30 --partial-vectors
+node packages/core/src/cli.ts verify corpus/fake-partial
+
+# P2P 端到端（Phase 0b）
+node --test "packages/node/test/e2e.test.ts"
+
+# 跨进程取证：真起 2 个 serve 进程 + 1 个 query 进程
+node tools/two-process-check.ts
+
+# 本机双节点闭环演示（一条命令跑通公告 → 发现 → 查询 → 校验）
+node packages/node/src/cli.ts demo --chunks 200 --dim 64
+```
+
+---
+
+## 1. 真实语料快照导出
+
+yanbao-mcp 侧 `yanbao download` + `yanbao index --full` 之后执行；
+**必须用装了 sqlite-vec 的解释器**，否则读不了 `chunk_vectors` 这个 vec0 虚表。
+
+```bash
+# 先小批量验证通路
+.venv/Scripts/python.exe tools/export_corpus.py --out corpus/yanbao-head --limit 5000
+node packages/core/src/cli.ts verify corpus/yanbao-head
+
+# 全量导出
+.venv/Scripts/python.exe tools/export_corpus.py --out corpus/yanbao-reports
+node packages/core/src/cli.ts verify corpus/yanbao-reports
+```
+
+---
+
+## 2. Phase 1：评测集与嵌入定案
+
+三步一条龙，每步都可单独复跑：
+
+```bash
+# ① 嵌入对拍：TS 侧向量 vs 语料里的 Python 向量
+node tools/embed-check.ts --corpus corpus/yanbao-head --limit 24 --min-chunk-index 1
+
+# ② 分片：把全量语料按 info_code（研报）切成 8 个域，chunk_id 随域重算
+node tools/split-corpus.ts --corpus corpus/yanbao-reports --out corpus/shards --shards 8
+
+# ③ 生成评测集：520 条查询（标题 416 + 正文 104）+ 中心化全量检索 ground truth
+node tools/gen-evalset.ts --corpus corpus/yanbao-reports --out evalset/evalset.json \
+  --queries 520 --shards 8 --k 10 --model-dir models/bge-small-zh-v1.5
+
+# ④ 跑评测：真起 8 个 serve 进程（各持一片），客户端跨域扇出，对比中心化基线
+node tools/eval-p2p.ts --shards-dir corpus/shards --evalset evalset/evalset.json \
+  --queries 520 --k 10 --k-prime 30 --out evalset/result.json
+
+# ④' 响应模式 sweep（真实协议字节）：3 种模式 × 3 个 k' 扇出量
+node tools/eval-p2p.ts --shards-dir corpus/shards --evalset evalset/evalset.json \
+  --queries 520 --k 10 --k-prime 30 --modes full,snippet,idscore --k-prime-list 3,10,30 \
+  --out evalset/result.json
+
+# ⑤ 召回损失归因：漏项是「等价片段竞争」还是「真丢」
+node tools/analyze-recall.ts --shards-dir corpus/shards --evalset evalset/evalset.json \
+  --result evalset/result.json --examples 3
+```
+
+---
+
+## 3. Phase 2：复制 R≥2 与跨副本交叉比对
+
+```bash
+# ① 把分片语料复制成 R=2 份副本（默认硬链接 = 零拷贝；篡改实验必须用 --mode copy）
+node tools/replicate-corpus.ts --shards-dir corpus/shards --out corpus/shards-r2 \
+  --replicas 2 --domains s00,s01
+
+# ② 真实分片上的 R=2 跨副本比对演示（两个副本节点 + 一个纯客户端）
+#    --tamper 会额外注入一次「向量被改过」（原文与 chunk_id 不变）
+node tools/replica-demo.ts --shard s00 --k 5 --tamper
+
+# ③ 手工起两个持有同一分片副本的节点（**副本组标识必须相同**，如都填 s00）
+node packages/node/src/cli.ts serve --corpus s00=corpus/shards-r2/r0/s00 \
+  --port 9001 --replica-group s00
+node packages/node/src/cli.ts serve --corpus s00=corpus/shards-r2/r1/s00 \
+  --port 9002 --bootstrap /ip4/127.0.0.1/tcp/9001 --replica-group s00
+```
+
+---
+
+## 4. Phase 2：降级召回实测
+
+四档全量评测（每档 520 条查询、k′=30、真实 libp2p+TCP、真实语料；
+**必须串行跑**，端口互不重叠）：
+
+```bash
+# ① 基线：R=1 全活（同代码复测，作为对照）
+node tools/eval-p2p.ts --shards-dir corpus/shards --replica-dir corpus/shards-r2 \
+  --evalset evalset/evalset.json --queries 520 --k 10 --k-prime 30 --modes full \
+  --replicas 1 --kill-plan none --scenario 'R1-全活(同代码复测)' \
+  --base-port 9900 --out evalset/result-r1-alive.json
+
+# ② R=2 全活
+node tools/eval-p2p.ts ... --replicas 2 --kill-plan none --scenario 'R2-全活' \
+  --base-port 9910 --out evalset/result-r2-alive.json
+
+# ③ R=2 每分片杀一份（**Gate 场景**：单 peer 不可达，域仍有持有者）
+node tools/eval-p2p.ts ... --replicas 2 --kill-plan one-per-shard --scenario 'R2-杀一份' \
+  --base-port 9920 --out evalset/result-r2-killone.json
+
+# ④ R=2 杀光 s00（**floor 场景**：整域无冗余 = 召回下界）
+node tools/eval-p2p.ts ... --replicas 2 --kill-plan all-of-one-shard --kill-shard 0 \
+  --scenario 'R2-杀光s00' --base-port 9930 --out evalset/result-r2-killall-s00.json
+
+# ⑤ 三口径对照 + Gate 判定（gate 场景参与判定，floor 只报数）
+node tools/degrade-report.ts --evalset evalset/evalset.json --shards-dir corpus/shards \
+  --baseline evalset/result-r1-alive.json \
+  --scenario "R2全活=evalset/result-r2-alive.json:gate" \
+  --scenario "R2杀一份=evalset/result-r2-killone.json:gate" \
+  --scenario "R2杀光s00=evalset/result-r2-killall-s00.json:floor" \
+  --out evalset/degrade-report.json
+```
+
+> `--scenario` 语法 = `名称=结果文件[:gate|:floor]`，缺省角色是 `gate`。
+> Gate 不过时**退出码 1**（看日志里的 `[error]` 行，不要用管道 `| Select-String` 判断成败）。
+
+---
+
+## 5. Phase 2：投毒抵抗实测
+
+三档攻击（同一份 s00 语料、同一批目标查询、同一处恶意副本位置；**必须串行跑**，端口互不重叠）：
+
+```bash
+# ① 生成三份恶意语料（text 改原文 / vector 改向量 / forge 只追加自洽伪造 chunk）
+node tools/tamper-corpus.ts --src corpus/shards-r2/r0/s00 --out corpus/shards-poison/text/s00 \
+  --mode text --evalset evalset/evalset.json --target-queries 20 --poison-per-query 10 \
+  --model-dir models/bge-small-zh-v1.5
+# vector / forge / text-head 同理，只换 --mode 与 --out
+
+# ② 跑投毒评测（16 个 serve 进程，第 1 份副本换恶意语料；只给恶意副本开 --allow-inconsistent-corpus）
+node tools/eval-p2p.ts --shards-dir corpus/shards --replica-dir corpus/shards-r2 \
+  --evalset evalset/evalset.json --queries 520 --k 10 --k-prime 30 --modes full --k-prime-list 30 \
+  --timeout-ms 15000 --replicas 2 --kill-plan none \
+  --malicious-dir corpus/shards-poison/text --malicious-shard s00 --malicious-replica 1 \
+  --scenario '投毒-text(R2,恶意副本r1,fail-closed)' --base-port 9940 \
+  --out evalset/result-poison-text-failclosed.json
+# vector / forge 同理：只换 --malicious-dir / --scenario / --base-port / --out
+# **整域被控**（2/2 副本全恶意）：--malicious-replica 1,0
+
+# ②' 干净基线（同一份 fail-closed 代码，作为召回与零误伤的对照）
+node tools/eval-p2p.ts --shards-dir corpus/shards --replica-dir corpus/shards-r2 \
+  --evalset evalset/evalset.json --queries 520 --k 10 --k-prime 30 --modes full --k-prime-list 30 \
+  --timeout-ms 15000 --replicas 2 --kill-plan none \
+  --scenario 'R2-全活(fail-closed)' --base-port 9930 \
+  --out evalset/result-r2-alive-failclosed.json
+
+# ③ 三档并排 + Gate 判定
+node tools/poison-report.ts --baseline evalset/result-r2-alive-failclosed.json \
+  --result "text=evalset/result-poison-text-failclosed.json" \
+  --result "vector=evalset/result-poison-vector-failclosed.json" \
+  --result "forge=evalset/result-poison-forge-failclosed.json" \
+  --out evalset/poison-report-failclosed.json
+```
+
+> **客户端处置口径（fail-closed，默认开）**：客户端**检出即剔除**，不再只报不拦。
+> 评测器默认 `fail_closed=true`；要复现历史 fail-open 口径，加 `--fail-open`。
+> CLI 侧对应 `query --fail-open` / `query --fail-closed-on-divergence` / `query --self-match-threshold`，
+> 启动时会打印一行 `[fail-closed] 开（检出即剔除） 自我匹配阈值=0.99 集合分歧剔除=关`。
+> **「集合分歧全量剔除」默认关** —— 它会连带剔除诚实副本漏报的条目，属未决口径。
+
+> **`serve --allow-inconsistent-corpus` 会跳过语料入库自检**
+> （逐条重算 `chunk_id`，对不上就拒绝启动）。它只给恶意副本开，
+> **生产环境绝不可开** —— 它等于允许节点端出自相矛盾的语料。
+
+---
+
+## 6. 评测器选项速查（`tools/eval-p2p.ts`）
+
+| 选项 | 作用 |
+|---|---|
+| `--shards-dir` | 分片语料目录（每个子目录 = 一个域） |
+| `--replica-dir` | 副本目录（`--replicas R` 生效时必填） |
+| `--replicas R` | 每个域起 R 份副本 |
+| `--kill-plan` | `none` / `one-per-shard` / `all-of-one-shard` |
+| `--kill-shard` | `all-of-one-shard` 时指定被杀光的域 |
+| `--modes` | `full,snippet,idscore`（sweep 时多档） |
+| `--k-prime-list` | 扇出量列表，如 `3,10,30` |
+| `--malicious-dir` / `--malicious-shard` / `--malicious-replica` | 恶意语料接线；`--malicious-replica` 支持逗号列表（如 `0,1`）表示多个恶意副本 |
+| `--timeout-ms` | 单查询超时 |
+| `--base-port` | serve 进程起始端口（**各档互不重叠**） |
+| `--scenario` | 场景名（进报告） |
+| `--out` | 结果 JSON 路径 |
+
+**`format_version` 变更史**（数字不可跨版本比较）：
+
+| 版本 | 引入 |
+|---|---|
+| v3 | 副本拓扑 + 杀副本 |
+| v4 | 恶意副本接线（`poison_top_hits` / `poison_flagged` / `poison_flags`） |
+| v6 | `vector` 档「进 top-10」判据改为「分数 == 被篡改后的分数」 |
+| v7 → v8 | 可判定性口径（`poison.detectable` / `detectable_reason` / `marker_position`）+ `text-head` 变体 |
+| v8 → v9 | 多恶意副本（`--malicious-replica` 逗号列表、`malicious_replicas`、`whole_domain_compromised`） |
+
+报告工具 `poison-report.ts`：`v1` → `v2`（多恶意副本明细 + 整域被控口径说明段；Gate 三态 `PASS`/`FAIL`/`UNDETECTABLE`）。
+
+---
+
+## 7. 评测产出物
+
+| 路径 | 内容 |
+|---|---|
+| `evalset/evalset.json` | 520 条查询 + 中心化全量检索 ground truth |
+| `evalset/result.json` | Phase 1 主结果（recall / 延迟 / 字节） |
+| `evalset/result-r2-*.json` | 降级四档结果 |
+| `evalset/degrade-report.json` | 三口径对照 + Gate 判定 |
+| `evalset/result-poison-*.json` | 投毒各档结果 |
+| `evalset/poison-report-*.json` | 三档并排 + Gate 判定 |
+| `corpus/shards/` | 8 个分片域 |
+| `corpus/shards-r2/{r0,r1}/` | R=2 副本（硬链接，零拷贝） |
+| `corpus/shards-poison/` | 三档恶意语料 |
+
+`evalset/` 与 `corpus/` **不入库**（见 `.gitignore`），需按上面的命令重新生成。
