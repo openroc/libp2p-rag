@@ -1,0 +1,54 @@
+name: Feature request
+description: Suggest a capability, a protocol change, or an improvement.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing: **protocol-level** proposals (new fields, new error codes, changed semantics) are worth a
+        discussion first — the wire identifier `/p2p-rag/search/1.0.0` only changes for backward-compatible additions.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do that is hard or impossible today? Concrete scenarios beat abstractions.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: What you would like to happen instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which area
+      options:
+        - Protocol / wire format
+        - Discovery (gossipsub / DHT)
+        - Corpus import / snapshot format
+        - Embedding / fingerprint semantics
+        - Replica cross-checking
+        - Poisoning resistance
+        - Tooling / CLI ergonomics
+        - Docs / translations
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: compat
+    attributes:
+      label: Compatibility
+      options:
+        - label: This can be added without changing the meaning of any existing field (backward compatible).
+        - label: This would change existing semantics — it needs a new protocol version.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+    validations:
+      required: false

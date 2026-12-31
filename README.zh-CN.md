@@ -1,5 +1,7 @@
 # libp2p-rag
 
+[![CI](https://github.com/openroc/libp2p-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/openroc/libp2p-rag/actions/workflows/ci.yml)
+
 > **中文（本文件） | [English (README.md)](README.md)**
 
 **P2P 分布式 RAG 与私有知识共享**：多个 peer 各自持有私有语料，通过 libp2p 组网互相提供检索，
@@ -277,6 +279,18 @@ Node 类型剥离跑不了的语法，保证「tsc 通过」= 「Node 真能跑�
   已超出 Tier0 舒适区；全量规模落地依赖 Tier1（IVF-PQ），目前建议先用 `--limit` 做子集验证。
 - **安全边界**：投毒抵抗在 `full` 响应模式下成立；`snippet`/`idscore` 下原文不出域，
   内容级校验整条缺席，**「看不见」≠「没有」**。详见 `docs/caveats.md`。
+
+---
+
+## 社区
+
+| 去处 | 用途 |
+|---|---|
+| [Discussions](https://github.com/openroc/libp2p-rag/discussions) | 提问、场景分享、协议级设计讨论 |
+| [Issues](https://github.com/openroc/libp2p-rag/issues) | Bug 与功能建议（有模板） |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | 开发环境、PR 必过的检查、以及**不可让步**的几条硬规矩（英文） |
+| [`SECURITY.md`](SECURITY.md) | 如何私下报告安全问题、以及明确不在范围内的事（英文） |
+| [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | 社区行为准则（英文） |
 
 ---
 

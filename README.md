@@ -1,5 +1,7 @@
 # libp2p-rag
 
+[![CI](https://github.com/openroc/libp2p-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/openroc/libp2p-rag/actions/workflows/ci.yml)
+
 **P2P distributed RAG and private knowledge sharing**: multiple peers each hold their own private corpus,
 form a libp2p network, and serve retrieval to one another. The client fans out across domains, merges and
 deduplicates, verifies every hit, and never passes through a central server.
@@ -290,6 +292,18 @@ cannot run are banned, guaranteeing that "tsc passes" = "Node can actually run i
 - **Security boundary**: poisoning resistance holds in the `full` response mode; under `snippet`/`idscore` the text
   never leaves the domain, so the whole content-level verification is absent — **"not visible" ≠ "does not exist"**.
   See `docs/caveats.md`.
+
+---
+
+## Community
+
+| Where | What |
+|---|---|
+| [Discussions](https://github.com/openroc/libp2p-rag/discussions) | Questions, use cases, and protocol-level design talks |
+| [Issues](https://github.com/openroc/libp2p-rag/issues) | Bugs and feature requests (use the templates) |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Dev setup, the checks a PR must pass, and the invariants that are not negotiable |
+| [`SECURITY.md`](SECURITY.md) | How to report a vulnerability privately, and what is explicitly out of scope |
+| [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | Community expectations |
 
 ---
 
