@@ -17,6 +17,7 @@
     "test:py": "python tools/py-contract/test_contract.py",
     "test:diff": "python tools/py-contract/diff_live.py",
     "fixtures": "python tools/py-contract/make_fixtures.py",
+    "fetch-model": "node tools/fetch-model.ts",
     "cli": "node packages/core/src/cli.ts"
   },
   "engines": {

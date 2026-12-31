@@ -12,6 +12,9 @@
 # 类型检查 + 测试一条龙
 npm run check
 
+# 取嵌入模型（唯一入口；模型不入库，缺了 embed 相关步骤全跑不了）
+node tools/fetch-model.ts
+
 # TS 侧测试（必须是 glob 形式；目录形式在 Node 上跑不起来）
 npm test
 node --test "packages/core/test/*.test.ts"

@@ -51,6 +51,12 @@
 - **原因**：transformers.js 只在本地目录里找 `tokenizer.json`；传相对路径会当模型名去远程解析，报的却是这个极具误导性的错。
 - **解法**：`--model-dir` 给**绝对路径**。
 
+### B2b. 模型目录不存在 / 目录里没有 `tokenizer.json`
+- **症状**：`本地模型目录不存在或不是目录：…` 或 `模型目录 … 里没有 tokenizer.json`。
+- **原因**：模型（约 90 MB）**不入库**，克隆仓库后还没取下来。
+- **解法**：仓库根目录跑 `node tools/fetch-model.ts`（唯一入口，校验 SHA256 并自检向量口径），
+  再把 `<仓库绝对路径>\models\bge-small-zh-v1.5` 给 `--model-dir`。
+
 ### B3. `gen-vector` 在真实语料目录上报错
 - **原因**：`gen-vector` 只认 `gen-corpus` 生成的合成语料（依赖目录里的 `query-vectors.json`）。
 - 真实语料没有内置查询向量素材 —— 这不是故障，是缺素材。

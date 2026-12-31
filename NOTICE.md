@@ -31,4 +31,7 @@
 | `@huggingface/transformers` | Apache-2.0 | 本地 ONNX 嵌入推理（`BAAI/bge-small-zh-v1.5`）|
 | `typescript` | Apache-2.0 | 仅开发期，类型检查 |
 
-模型权重 `BAAI/bge-small-zh-v1.5` **不入库**（`models/` 在 `.gitignore` 中），需自行获取。
+模型权重 `BAAI/bge-small-zh-v1.5` **不入库**（`models/` 在 `.gitignore` 中），
+需自行获取 —— 仓库根目录执行 `node tools/fetch-model.ts`（唯一入口）。
+该脚本从 [Xenova/bge-small-zh-v1.5](https://huggingface.co/Xenova/bge-small-zh-v1.5)（transformers.js 官方转换版，
+含 fp32 `onnx/model.onnx`）取文件，模型权重本身遵循上游模型仓的许可条款（Apache-2.0）。

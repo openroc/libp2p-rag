@@ -210,6 +210,7 @@ node packages/node/src/cli.ts query `
 | 命中不足 k 条 | fail-closed 剔除 | 看 `[filtered]`/`[rescored]` 明细，这是设计行为 |
 | `MuxerUnavailableError` | 丢了 `streamMuxers: [yamux()]` | 恢复该配置 |
 | `tokenizer_config.json was not found` | 模型目录传了相对路径 | 传**绝对路径** |
+| `本地模型目录不存在或不是目录` / 目录里没有 `tokenizer.json` | 模型还没取下来 | 仓库根目录跑 `node tools/fetch-model.ts`（唯一入口，会校验哈希并自检），再把绝对路径给 `--model-dir` |
 
 ## 9. 第三方 peer 自带语料接入（一步一步）
 

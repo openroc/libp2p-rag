@@ -39,6 +39,28 @@ deduplicates, verifies every hit, and never passes through a central server.
 - Node.js **≥ 24** (recommended; running `.ts` directly with `node file.ts` relies on **type stripping being on by
   default** — Node 22.6 needs the explicit `--experimental-strip-types` flag; `package.json` declares `engines: >=22.6.0`)
 - Run `npm install` at the repository root (`packages/node` depends on libp2p and `@huggingface/transformers`)
+- Python **≥ 3.10** (only for the Python-side contract tests, `npm run test:py`)
+
+### Get the embedding model — the one and only entry point
+
+The embedding model (~90 MB) is **not committed** (`models/` is git-ignored). Fetch it with this single command:
+
+```bash
+node tools/fetch-model.ts
+```
+
+It downloads the fp32 ONNX snapshot of `BAAI/bge-small-zh-v1.5` into `models/bge-small-zh-v1.5`, verifies every file's
+SHA256, and then **actually runs the model** to confirm the vectors match the final embedding semantics (the probe
+vector hash and `embed_fp` are both pinned). Endpoint order is `HF_ENDPOINT` → `https://huggingface.co` →
+`https://hf-mirror.com`, with per-file fallback — direct connections to `huggingface.co` frequently time out.
+
+Useful flags: `--out <dir>` (fetch elsewhere), `--verify-only` (check an existing snapshot without downloading),
+`--force` (re-download), `--no-self-check` (skip the "run it" check).
+
+> Do **not** fetch the model by hand from the web. The upstream repo `BAAI/bge-small-zh-v1.5` has **no `onnx/`
+> directory** at all, and the quantized/fp16 ONNX variants produce vectors that do not match the corpus snapshot —
+> the same fingerprint with a different meaning, which is exactly the silent failure mode this project is designed
+> to prevent. `tools/fetch-model.ts` pins the fp32 variant and rejects anything whose hash differs.
 
 ### A full loop in 30 seconds
 
@@ -208,6 +230,7 @@ packages/node/                 P2P node runtime
   src/metrics.ts               Client instrumentation (request counts / bytes / per-stage latency / p95)
   src/cli.ts                   demo | serve | query | import | gen-corpus | gen-vector
 tools/                         Corpus factory, evaluators, report tools (see docs/experiments.md)
+  fetch-model.ts               Fetch the embedding model snapshot (the one and only entry point) + hash and self-check
 fixtures/                      Test vectors shared by both sides (test-vectors / chunk-parity / chunk-fuzz)
 .minimax/skills/p2p-rag-peer/  **Original peer-side manual** (SKILL.md + protocol.md + troubleshooting.md; auto-loaded by the model side)
 docs/skill/p2p-rag-peer/       **In-repo copy** of the same manual (maintained in sync with the original)
@@ -244,6 +267,8 @@ npm install
 npm run check          # Type check + full test suite in one go
 npm test               # Full TS test suite (99/99)
 npx tsc --noEmit       # Type check (0 errors)
+npm run test:py        # Python-side contract tests (9/9)
+npm run fetch-model    # Fetch the embedding model snapshot (see Quick start)
 ```
 
 The TS side runs on Node 24's native **type stripping** (`node file.ts`, no build artifacts), so the tsconfig sets

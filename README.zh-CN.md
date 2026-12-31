@@ -37,6 +37,28 @@
 - Node.js **≥ 24**（推荐；`node file.ts` 直接跑 `.ts` 依赖**类型剥离默认开启**——
   22.6 需显式加 `--experimental-strip-types`；`package.json` 的 `engines` 写的是 `>=22.6.0`）
 - 仓库根目录执行 `npm install`（`packages/node` 依赖 libp2p 与 `@huggingface/transformers`）
+- Python **≥ 3.10**（只用于 Python 侧契约测试 `npm run test:py`）
+
+### 取模型 —— 唯一入口
+
+嵌入模型（约 90 MB）**不入库**（`models/` 在 `.gitignore` 里）。用这一条命令取：
+
+```bash
+node tools/fetch-model.ts
+```
+
+它把 `BAAI/bge-small-zh-v1.5` 的 fp32 ONNX 快照下到 `models/bge-small-zh-v1.5`，逐文件校验 SHA256，
+然后**真的把模型跑起来**验一遍（探针向量哈希与 `embed_fp` 都有钉死的基准值）。
+端点顺序是 `HF_ENDPOINT` → `https://huggingface.co` → `https://hf-mirror.com`，**逐文件回退** ——
+国内直连 `huggingface.co` 经常超时。
+
+常用参数：`--out <dir>`（下到别处）、`--verify-only`（只校验已有快照不下载）、
+`--force`（强制重下）、`--no-self-check`（跳过「真跑一遍」）。
+
+> **不要**自己去网页下模型。上游仓 `BAAI/bge-small-zh-v1.5` **根本没有 `onnx/` 目录**；
+> 而 quantized / fp16 的 ONNX 变体产出的向量和语料快照对不上 ——
+> 指纹名义相同、口径不同，正是本项目要防的头号静默故障。
+> `tools/fetch-model.ts` 钉死 fp32 变体，哈希对不上就报错。
 
 ### 30 秒跑通一个闭环
 
@@ -199,6 +221,7 @@ packages/node/                 P2P 节点运行时
   src/metrics.ts               客户端埋点（请求数 / 上下行字节 / 各阶段耗时 / p95）
   src/cli.ts                   demo | serve | query | import | gen-corpus | gen-vector
 tools/                         语料工厂、评测器、报告工具（见 docs/experiments.md）
+  fetch-model.ts               取嵌入模型快照（唯一入口）+ 哈希校验 + 自检
 fixtures/                      双侧共享的测试向量（test-vectors / chunk-parity / chunk-fuzz）
 .minimax/skills/p2p-rag-peer/  **peer 侧接入手册原件**（SKILL.md + protocol.md + troubleshooting.md；模型侧自动加载）
 docs/skill/p2p-rag-peer/       同一份手册的**仓库内副本**（与原件同步维护）
@@ -235,6 +258,8 @@ npm install
 npm run check          # 类型检查 + 全量测试一条龙
 npm test               # TS 全量测试（99/99）
 npx tsc --noEmit       # 类型检查（0 错误）
+npm run test:py        # Python 侧契约测试（9/9）
+npm run fetch-model    # 取嵌入模型快照（见「取模型 —— 唯一入口」）
 ```
 
 TS 侧以 Node 24 原生的**类型剥离**执行（`node file.ts`，不产编译产物），
