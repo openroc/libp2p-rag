@@ -11,6 +11,10 @@
 
 用法：
   .venv/Scripts/python.exe tools/diagnose_vector_text.py --corpus corpus/yanbao-head --limit 16
+  .venv/Scripts/python.exe tools/diagnose_vector_text.py --db <reports.db 路径> --limit 16
+
+数据库路径**不写死**：按 `--db` → 环境变量 `YANBAO_DB_PATH`
+→ `<仓库同级 yanbao-mcp>/data/reports.db` 的顺序解析（见 tools/py-contract/paths.py）。
 """
 
 from __future__ import annotations
@@ -18,17 +22,29 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "tools" / "py-contract"))
+
+from paths import missing_hint, resolve_db_path, resolve_yanbao_root  # noqa: E402
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--corpus", default="corpus/yanbao-head")
     ap.add_argument("--limit", type=int, default=16)
-    ap.add_argument("--db", default=r"H:\code\yanbao-mcp\data\reports.db")
+    ap.add_argument(
+        "--db",
+        default=None,
+        help="yanbao SQLite 路径（默认：环境变量 YANBAO_DB_PATH → <仓库同级 yanbao-mcp>/data/reports.db）",
+    )
     args = ap.parse_args()
+
+    db_path = resolve_db_path(args.db, resolve_yanbao_root())
+    if db_path is None:
+        raise SystemExit(f"[error] 找不到 yanbao 数据库。\n{missing_hint()}")
 
     corpus_dir = REPO_ROOT / args.corpus
     rows = []
@@ -42,7 +58,7 @@ def main() -> int:
             if len(rows) >= args.limit:
                 break
 
-    conn = sqlite3.connect(f"file:{Path(args.db).as_posix()}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
 
     same = 0

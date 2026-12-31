@@ -8,6 +8,10 @@ chunk_vectors 实际存的是**页面级**向量，被赋给了该页切出的�
 
 用法：
   .venv/Scripts/python.exe tools/diagnose_vector_granularity.py --reports 3 --chunks 6
+  .venv/Scripts/python.exe tools/diagnose_vector_granularity.py --db <reports.db 路径> --reports 3
+
+数据库路径**不写死**：按 `--db` → 环境变量 `YANBAO_DB_PATH`
+→ `<仓库同级 yanbao-mcp>/data/reports.db` 的顺序解析（见 tools/py-contract/paths.py）。
 """
 
 from __future__ import annotations
@@ -19,7 +23,10 @@ import struct
 import sys
 from pathlib import Path
 
-DEFAULT_DB = r"H:\code\yanbao-mcp\data\reports.db"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "tools" / "py-contract"))
+
+from paths import missing_hint, resolve_db_path, resolve_yanbao_root  # noqa: E402
 
 
 def parse_vec(raw: object) -> list[float]:
@@ -40,12 +47,20 @@ def cos(a: list[float], b: list[float]) -> float:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--db", default=DEFAULT_DB)
+    ap.add_argument(
+        "--db",
+        default=None,
+        help="yanbao SQLite 路径（默认：环境变量 YANBAO_DB_PATH → <仓库同级 yanbao-mcp>/data/reports.db）",
+    )
     ap.add_argument("--reports", type=int, default=3)
     ap.add_argument("--chunks", type=int, default=6)
     args = ap.parse_args()
 
-    conn = sqlite3.connect(f"file:{Path(args.db).as_posix()}?mode=ro", uri=True)
+    db_path = resolve_db_path(args.db, resolve_yanbao_root())
+    if db_path is None:
+        raise SystemExit(f"[error] 找不到 yanbao 数据库。\n{missing_hint()}")
+
+    conn = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
 
     # chunk_vectors 是 vec0 虚表，必须加载 sqlite-vec 扩展才能查

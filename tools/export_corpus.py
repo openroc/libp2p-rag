@@ -4,15 +4,20 @@
   - yanbao-mcp 负责「语料工厂」：下载、PDF 抽取、切块、嵌入、本地检索（中心化基线）
   - 本脚本负责把它的库导出成 **内容寻址** 的 dump，供 TS 节点消费
 
-真实库体量参考（本机 H:\\code\\yanbao-mcp\\data\\reports.db）：
+真实库体量参考（yanbao-mcp 的 reports.db）：
   592,354 个 chunk × 512 维 float32 → 带向量的 JSONL 约 2.7 GB。
   因此导出是**流式**的：边读边写，不在内存里堆全部向量。
+
+yanbao-mcp 的位置**不写死**：按 `--yanbao-root` / `--db` → 环境变量
+`YANBAO_ROOT` / `YANBAO_DB_PATH` → 仓库同级目录 `<父目录>/yanbao-mcp` 的顺序解析
+（详见 tools/py-contract/paths.py）。
 
 用法：
     python tools/export_corpus.py --out corpus/yanbao-reports
     python tools/export_corpus.py --out corpus/fake --fake 200     # 不依赖真实语料的冒烟
     python tools/export_corpus.py --out corpus/yanbao-head --limit 5000
-    python tools/export_corpus.py --db H:/code/yanbao-mcp/data/reports.db --out corpus/yanbao-reports
+    python tools/export_corpus.py --yanbao-root /path/to/yanbao-mcp \\
+        --db /path/to/yanbao-mcp/data/reports.db --out corpus/yanbao-reports
 """
 
 from __future__ import annotations
@@ -31,13 +36,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "tools" / "py-contract"))
 
+from paths import missing_hint, resolve_db_path, resolve_yanbao_root  # noqa: E402
 from rag_contract import chunk_id, chunker_fp, embed_fp  # noqa: E402
 
-YANBAO_ROOT = Path(r"H:\code\yanbao-mcp")
-
-DEFAULT_DB = Path(
-    os.environ.get("YANBAO_DB_PATH", r"H:\code\yanbao-mcp\data\reports.db")
-)
 DEFAULT_MODEL = "BAAI/bge-small-zh-v1.5"
 DEFAULT_VERSION = "v1.5"
 DEFAULT_QUANT = "fp32"
@@ -49,13 +50,13 @@ DEFAULT_CHUNK_OVERLAP = 64
 BATCH_SIZE = 5000
 
 
-def _yanbao_chunk_params() -> tuple[int, int] | None:
+def _yanbao_chunk_params(root: Path | None) -> tuple[int, int] | None:
     """读取 yanbao 实际使用的切块参数（可被 .env 覆盖）。"""
     try:
-        if not YANBAO_ROOT.exists():
+        if root is None or not root.exists():
             return None
-        if str(YANBAO_ROOT) not in sys.path:
-            sys.path.insert(0, str(YANBAO_ROOT))
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
         from yanbao import config as yanbao_config  # noqa: E402
 
         return int(yanbao_config.CHUNK_SIZE), int(yanbao_config.CHUNK_OVERLAP)
@@ -68,7 +69,8 @@ def _connect_ro(db_path: Path) -> sqlite3.Connection:
         raise FileNotFoundError(
             f"找不到 yanbao 数据库：{db_path}\n"
             "先在 yanbao-mcp 里跑 `yanbao download` + `yanbao index --full` 生成语料，"
-            "或用 --fake 模式做管线冒烟。"
+            "或用 --fake 模式做管线冒烟。\n"
+            f"{missing_hint()}"
         )
     conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
@@ -245,7 +247,17 @@ def _iter_db_records(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="导出 yanbao 语料为 p2p-rag 快照")
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="yanbao SQLite 路径")
+    parser.add_argument(
+        "--yanbao-root",
+        default=None,
+        help="yanbao-mcp 仓库根目录（默认：环境变量 YANBAO_ROOT → 仓库同级 yanbao-mcp 目录）",
+    )
+    parser.add_argument(
+        "--db",
+        type=Path,
+        default=None,
+        help="yanbao SQLite 路径（默认：环境变量 YANBAO_DB_PATH → <yanbao-root>/data/reports.db）",
+    )
     parser.add_argument("--out", type=Path, required=True, help="输出目录")
     parser.add_argument("--domain", default="yanbao-reports", help="语料域标识")
     parser.add_argument("--model", default=DEFAULT_MODEL)
@@ -275,10 +287,24 @@ def main() -> int:
 
     warnings: list[str] = []
 
+    # yanbao-mcp 的位置：命令行 → 环境变量 → 同级目录；解析不到就显式报错
+    # （--fake 冒烟模式不碰真实语料，不需要数据库）
+    yanbao_root = resolve_yanbao_root(args.yanbao_root)
+    explicit_root = args.yanbao_root or os.environ.get("YANBAO_ROOT")
+    if yanbao_root is None and explicit_root:
+        raise SystemExit(
+            f"[error] 指定的 yanbao-mcp 路径不存在或不是目录：{explicit_root}\n"
+            f"{missing_hint()}"
+        )
+    db_path = resolve_db_path(args.db, yanbao_root)
+    if db_path is None and not args.fake:
+        raise SystemExit(f"[error] 找不到 yanbao 数据库。\n{missing_hint()}")
+    args.db = db_path
+
     # 切块参数必须与 yanbao 实际使用的值一致，否则 chunker_fp 是假的
     chunk_size, chunk_overlap = args.chunk_size, args.chunk_overlap
     if args.chunk_params_from == "yanbao" and not args.fake:
-        yanbao_params = _yanbao_chunk_params()
+        yanbao_params = _yanbao_chunk_params(yanbao_root)
         if yanbao_params:
             chunk_size, chunk_overlap = yanbao_params
         else:

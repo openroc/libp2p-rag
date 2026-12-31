@@ -214,7 +214,7 @@
 
 ## 6. 真实语料规模（本机实测）
 
-`H:\code\yanbao-mcp\data\reports.db`：
+yanbao-mcp 的 `data/reports.db`（语料工厂侧的 SQLite，路径由 `tools/export_corpus.py --db` 解析）：
 592,354 个 chunk / 28,467 篇研报，512 维 float32；**唯一 chunk_id 只有 513,022 个**
 （内容哈希 → 重复文本塌缩成同一 id，s00 分片 78,476 行 → 68,136 个唯一 id）。
 
@@ -222,5 +222,5 @@
 - TS 侧当前是**全量向量常驻内存**（592k × 512 × 4B ≈ 1.2 GB），
   已超出设计文档 §5.5 里 Tier0「几十万 chunk」的舒适区；
   全量规模的落地依赖计划中的 Tier1（IVF-PQ）。**建议先用 `--limit` 做子集验证。**
-- `H:\tmp\reports`（PDF 原件目录）在本机仍不存在，但 `reports.db` 已可用，
+- PDF 原件目录在本机仍不存在，但 `reports.db` 已可用，
   因此快照导出与本地检索这条路**可以端到端跑通**。

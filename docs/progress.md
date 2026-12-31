@@ -245,8 +245,8 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 
 | 检查项 | 结果 |
 |---|---|
-| `H:\code\libp2p-rag\.minimax\skills\p2p-rag-peer\SKILL.md` | **本来就在本项目内**（仓库根下的 `.minimax/skills/`），且 4 个文件**全部已 git 入库**（`1d50363` 加入，`e7ab55c` 修改）|
-| 用户级 skills 目录 `H:\MovedFolders\.minimax\skills` | 只有 hithink-finance / proxy-harvester / wind-*，**无** p2p-rag-peer |
+| `.minimax/skills/p2p-rag-peer/SKILL.md`（仓库根下） | **本来就在本项目内**（仓库根下的 `.minimax/skills/`），且 4 个文件**全部已 git 入库**（`1d50363` 加入，`e7ab55c` 修改）|
+| 用户级 skills 目录（`<用户主目录>/.minimax/skills`） | 只有 hithink-finance / proxy-harvester / wind-*，**无** p2p-rag-peer |
 | Agent 级 `agents/*/skills`、plugins、scratchpads/tmp/captures | **均无** p2p-rag-peer 副本 |
 
 ⇒ 项目外没有第二份可搬。向用户澄清后选定方案：**整包复制到 `docs/skill/`，原件保留**
@@ -414,7 +414,7 @@ node docs/skill/p2p-rag-peer/scripts/embed-query.ts --corpus .probe/tc --text "�
 接入这个 P2P RAG 网络」这件事散落在设计文档与源码注释里，没有一份可以照着做的操作手册。
 本轮把这条路径固化成一个**项目级 skill**。
 
-**落点**：`H:\code\libp2p-rag\.minimax\skills\p2p-rag-peer\`（项目级；按 `skill-creator` 的三问判定，
+**落点**：`<仓库根>/.minimax/skills/p2p-rag-peer/`（项目级；按 `skill-creator` 的三问判定，
 本能力只在本项目相关 ⇒ 不入用户级、不入 Agent 私有）
 
 | 文件 | 作用 |
@@ -434,7 +434,7 @@ Python 侧 sentence-transformers 产出的，查询方必须用**同一口径**�
 
 ```
 node .minimax/skills/p2p-rag-peer/scripts/embed-query.ts \
-  --corpus H:\code\libp2p-rag\corpus\yanbao-reports \
+  --corpus corpus/yanbao-reports \
   --text "新能源装机容量增长" --out .demo-run/q-real-test.json
 → [embed-query] 源语料 …：domain=yanbao-reports dim=512 embed_fp=7185f2b7763eacd3
 → [embed-query] 已写出 … dim=512 embed_fp=7185f2b7763eacd3     （exit 0）

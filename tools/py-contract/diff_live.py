@@ -11,6 +11,7 @@ yanbao 之后改了切块逻辑也不会被发现。本脚本做的是**实时**
 用法：
     python tools/py-contract/diff_live.py
     python tools/py-contract/diff_live.py --cases 300 --seed 42
+    python tools/py-contract/diff_live.py --yanbao-root /path/to/yanbao-mcp
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from make_fixtures import (  # noqa: E402
     _fuzz_text,
     _yanbao_chunker,
 )
+from paths import missing_hint, resolve_yanbao_root  # noqa: E402
 
 CHUNK_DUMP = REPO_ROOT / "packages" / "core" / "src" / "chunk_dump.ts"
 
@@ -72,9 +74,21 @@ def main() -> int:
         action="store_true",
         help="拿不到 yanbao 真实切块器时降级为契约自带实现（默认直接失败）",
     )
+    parser.add_argument(
+        "--yanbao-root",
+        default=None,
+        help="yanbao-mcp 仓库根（默认按 环境变量 → 仓库同级目录 解析）",
+    )
     args = parser.parse_args()
 
-    chunker, source, chunk_size, chunk_overlap = _yanbao_chunker(args.allow_fallback)
+    root = resolve_yanbao_root(args.yanbao_root)
+    if root is None:
+        print(f"[fail] {missing_hint()}", file=sys.stderr)
+        return 2
+
+    chunker, source, chunk_size, chunk_overlap = _yanbao_chunker(
+        args.allow_fallback, root
+    )
 
     rng = random.Random(args.seed)
     texts = [_fuzz_text(rng) for _ in range(args.cases)]

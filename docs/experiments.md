@@ -53,6 +53,10 @@ node packages/node/src/cli.ts demo --chunks 200 --dim 64
 yanbao-mcp 侧 `yanbao download` + `yanbao index --full` 之后执行；
 **必须用装了 sqlite-vec 的解释器**，否则读不了 `chunk_vectors` 这个 vec0 虚表。
 
+yanbao-mcp 的位置**不写死**：按 `--yanbao-root` / `--db` → 环境变量 `YANBAO_ROOT` /
+`YANBAO_DB_PATH` → 仓库同级目录 `<父目录>/yanbao-mcp` 的顺序解析；
+显式指定的路径无效时**直接报错，不静默回退**（详见 `tools/py-contract/paths.py`）。
+
 ```bash
 # 先小批量验证通路
 .venv/Scripts/python.exe tools/export_corpus.py --out corpus/yanbao-head --limit 5000
@@ -61,6 +65,10 @@ node packages/core/src/cli.ts verify corpus/yanbao-head
 # 全量导出
 .venv/Scripts/python.exe tools/export_corpus.py --out corpus/yanbao-reports
 node packages/core/src/cli.ts verify corpus/yanbao-reports
+
+# yanbao-mcp 不在同级目录时显式指定
+.venv/Scripts/python.exe tools/export_corpus.py \
+  --yanbao-root /path/to/yanbao-mcp --out corpus/yanbao-reports
 ```
 
 ---

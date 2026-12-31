@@ -9,12 +9,15 @@
     python tools/py-contract/make_fixtures.py
     python tools/py-contract/make_fixtures.py --fuzz-cases 200 --seed 7
     python tools/py-contract/make_fixtures.py --allow-fallback   # 拿不到 yanbao 时降级
+    python tools/py-contract/make_fixtures.py --yanbao-root /path/to/yanbao-mcp
 
 设计要点：
 - 切块基准**必须**来自 yanbao-mcp 的真实 `chunk_text`；拿不到时默认直接失败，
   只有显式 `--allow-fallback` 才允许降级到契约自带实现（降级会在 fixture 里标注 source）。
 - fixture 里记录 yanbao 的**有效** CHUNK_SIZE / CHUNK_OVERLAP（.env 可覆盖），
   两侧测试必须按 fixture 里的值调用，否则环境一改就假绿/假红。
+- yanbao-mcp 的位置**不写死**：按 `--yanbao-root` → 环境变量 `YANBAO_ROOT`
+  → 仓库同级目录 `<父目录>/yanbao-mcp` 的顺序解析（见 paths.py）。
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from paths import missing_hint, resolve_yanbao_root  # noqa: E402
 from rag_contract import (  # noqa: E402
     CHUNK_OVERLAP,
     CHUNK_SIZE,
@@ -38,8 +42,6 @@ from rag_contract import (  # noqa: E402
     embed_fp,
     normalize_text,
 )
-
-YANBAO_ROOT = Path(r"H:\code\yanbao-mcp")
 
 # 用 chr() 构造，避免源码里的组合音节 / 兼容字符被编辑器自动规范化成另一种形式
 NFC_CAFE = "caf" + chr(0x00E9)          # café（预组合）
@@ -284,12 +286,12 @@ def _install_pypdf_stub() -> None:
     sys.modules["pypdf"] = stub
 
 
-def _load_yanbao_chunker():
+def _load_yanbao_chunker(root: Path):
     """加载 yanbao-mcp 的真实切块器，返回 (函数, source, size, overlap)。"""
-    if not YANBAO_ROOT.exists():
-        raise RuntimeError(f"找不到 yanbao-mcp 仓库：{YANBAO_ROOT}")
-    if str(YANBAO_ROOT) not in sys.path:
-        sys.path.insert(0, str(YANBAO_ROOT))
+    if not root.exists():
+        raise RuntimeError(f"找不到 yanbao-mcp 仓库：{root}\n{missing_hint()}")
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
 
     try:
         from yanbao.extractor import chunk_text as yanbao_chunk_text  # noqa: E402
@@ -314,18 +316,23 @@ def _load_yanbao_chunker():
     )
 
 
-def _yanbao_chunker(allow_fallback: bool):
+def _yanbao_chunker(allow_fallback: bool, root: Path | None):
     """优先使用 yanbao-mcp 的真实切块器作为基准。
 
     拿不到时：默认直接失败；显式 --allow-fallback 才降级到契约自带实现。
     """
     try:
-        return _load_yanbao_chunker()
+        if root is None:
+            raise RuntimeError(
+                "解析不到 yanbao-mcp 仓库位置（--yanbao-root / YANBAO_ROOT / 同级目录都没命中）"
+            )
+        return _load_yanbao_chunker(root)
     except Exception as exc:  # pragma: no cover - 环境相关
         if not allow_fallback:
             raise SystemExit(
                 f"[error] 无法加载 yanbao 真实切块器：{exc}\n"
                 "        切块基准必须来自 yanbao-mcp，不允许静默降级。\n"
+                f"        {missing_hint()}\n"
                 "        若确实要降级，显式加 --allow-fallback（fixture 会标注 source）。"
             ) from exc
         print(
@@ -487,9 +494,17 @@ def main() -> int:
     )
     parser.add_argument("--fuzz-cases", type=int, default=DEFAULT_FUZZ_CASES)
     parser.add_argument("--seed", type=int, default=DEFAULT_FUZZ_SEED)
+    parser.add_argument(
+        "--yanbao-root",
+        default=None,
+        help="yanbao-mcp 仓库根目录（默认：环境变量 YANBAO_ROOT → 仓库同级 yanbao-mcp 目录）",
+    )
     args = parser.parse_args()
 
-    chunker, source, chunk_size, chunk_overlap = _yanbao_chunker(args.allow_fallback)
+    yanbao_root = resolve_yanbao_root(args.yanbao_root)
+    chunker, source, chunk_size, chunk_overlap = _yanbao_chunker(
+        args.allow_fallback, yanbao_root
+    )
 
     fixtures_dir = REPO_ROOT / "fixtures"
     fixtures_dir.mkdir(parents=True, exist_ok=True)
