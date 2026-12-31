@@ -3,7 +3,11 @@
 > **本文件是开发进度跟踪表，每完成一轮工作就更新一次。**
 > 口径基准：`docs/p2p-rag-design.md`（方案设计）与其 §8 分阶段路线。
 > 实测数字一律来自本机真实运行（真实 libp2p/TCP、真实语料），**不接受估算模型输出冒充实测**。
-> 最后更新：2026-12-31（第 20 轮 —— **README 重构**：README 只保留「能做什么 / 怎么用」，
+> 最后更新：2026-12-31（第 21 轮 —— **peer 侧接入手册搬进项目内可读位置**：
+> 整包复制 `.minimax/skills/p2p-rag-peer/` → `docs/skill/p2p-rag-peer/`（原件保留，模型侧仍自动发现；
+> 副本可独立运行，已实跑验证）；**无代码逻辑改动、无协议口径变更**）
+>
+> 上一轮（第 20 轮 —— **README 重构**：README 只保留「能做什么 / 怎么用」，
 > 原 README 里混杂的「各轮进展与实测数字」「实验评测流程」「口径陷阱」分别搬进
 > `docs/results.md`、`docs/experiments.md`、`docs/caveats.md`；**无代码逻辑改动、无协议口径变更**）
 >
@@ -106,6 +110,7 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 | **peer 侧接入 Skill 文档** | ✅ 完成 | `.minimax/skills/p2p-rag-peer/`（SKILL.md + references/protocol.md + references/troubleshooting.md + scripts/embed-query.ts） | 面向「Agent 如何作为 peer 接入本网络」的操作手册；**本轮无代码逻辑改动、无协议口径变更** |
 | **第三方 peer 自带语料接入（通用导入路径）** | ✅ 完成 | `packages/node/src/import_corpus.ts` + `packages/node/src/cli.ts import` + `packages/node/test/import_corpus.test.ts`（10 条）+ `.minimax/skills/p2p-rag-peer/SKILL.md` §9 | records（自带向量/自家模型）与 docs（原始文档 + 本地模型）两种输入；`chunk_id`/`embed_fp`/`chunker_fp` 一律重算推导，写盘后按服务端路径自检；**不改协议、不改既有核心口径** |
 | **README 重构 + 文档分层** | ✅ 完成 | `README.md`（1002 行 → 245 行，只讲功能与用法）+ `docs/results.md` / `docs/caveats.md` / `docs/experiments.md`（新建）| 进展与实测数字、实验评测流程、口径陷阱三类内容全部移出 README；**无代码逻辑改动、无协议口径变更、无实测数字变更** |
+| **peer 侧接入手册的项目内副本** | ✅ 完成 | `docs/skill/p2p-rag-peer/`（SKILL.md + references/protocol.md + references/troubleshooting.md + scripts/embed-query.ts），原件 `.minimax/skills/p2p-rag-peer/` 保留 | 手册在仓库里可直接读可评审，副本脚本**独立可跑**（实跑验证）；原件与副本**须同步维护** |
 
 ---
 
@@ -146,6 +151,50 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 ---
 
 ## 4. 轮次记录
+
+### 第 21 轮 — peer 侧接入手册搬进项目内可读位置
+
+**要回答的问题**：用户要求「把 SKILL.md 移到本项目内」。
+
+**先查清事实**（避免把不存在的文件搬来搬去）：
+
+| 检查项 | 结果 |
+|---|---|
+| `H:\code\libp2p-rag\.minimax\skills\p2p-rag-peer\SKILL.md` | **本来就在本项目内**（仓库根下的 `.minimax/skills/`），且 4 个文件**全部已 git 入库**（`1d50363` 加入，`e7ab55c` 修改）|
+| 用户级 skills 目录 `H:\MovedFolders\.minimax\skills` | 只有 hithink-finance / proxy-harvester / wind-*，**无** p2p-rag-peer |
+| Agent 级 `agents/*/skills`、plugins、scratchpads/tmp/captures | **均无** p2p-rag-peer 副本 |
+
+⇒ 项目外没有第二份可搬。向用户澄清后选定方案：**整包复制到 `docs/skill/`，原件保留**
+（原件是 MCode 自动发现的位置，移走模型侧就不再加载）。
+
+**本轮产出**
+
+| 路径 | 说明 |
+|---|---|
+| `docs/skill/p2p-rag-peer/SKILL.md` | 手册副本；顶部加「项目内副本 / 原件在 `.minimax/skills/` / 两份须同步维护」说明块；脚本调用路径改为副本位置 `docs/skill/p2p-rag-peer/scripts/embed-query.ts` |
+| `docs/skill/p2p-rag-peer/references/protocol.md` | 协议参考副本（内容未改）|
+| `docs/skill/p2p-rag-peer/references/troubleshooting.md` | 踩坑清单副本（内容未改）|
+| `docs/skill/p2p-rag-peer/scripts/embed-query.ts` | 查询向量脚本副本；仅改文件头用法注释里的路径 |
+
+**实跑验证（副本必须真能跑，不能只看着像）**
+
+```
+node packages/node/src/cli.ts gen-corpus --domain t --out .probe/tc --chunks 2 --dim 512   → exit 0
+node docs/skill/p2p-rag-peer/scripts/embed-query.ts --corpus .probe/tc --text "住宿标准是多少" --out .probe/q-t.json
+  → [embed-query] 源语料 … dim=512 embed_fp=989c6ed374d31491 / 已写出 … dim=512 embed_fp=989c6ed374d31491   exit 0
+```
+
+关键点：副本的 `import '../../../../packages/node/src/embed.ts'` 与 `repoRoot` 推导**深度恰好相同**
+（`.minimax/skills/p2p-rag-peer/scripts/` 与 `docs/skill/p2p-rag-peer/scripts/` 都是 4 层），
+所以不需改导入语句；默认 `--model-dir` 仍解析到 `<仓库根>/models/bge-small-zh-v1.5`。
+
+**同步维护风险（明示）**：现在同一份手册有两份，**改原件必须同步改副本**（或反之），
+否则两处命令路径会漂移。已在副本顶部、README 文档索引表、`docs/progress.md` 三处写明。
+
+**回归**：无代码逻辑改动；`npx tsc --noEmit` 0 错误（tsconfig `include` 只覆盖 `packages/**` 与 `tools/**`，
+`docs/` 下的副本脚本不参与类型检查 —— 这一点本身是个盲区，脚本靠实跑验证）；`npm test` 99/99。
+
+---
 
 ### 第 20 轮 — README 重构（功能与用法留在 README，其余进 docs）
 

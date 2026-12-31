@@ -5,6 +5,7 @@
 
 > 想「作为 peer 把自己的语料挂上来」或「发起一次查询」，直接看
 > **`.minimax/skills/p2p-rag-peer/SKILL.md`**（项目级 skill：决策表 + serve/query 全流程 + 输出解读 + 故障速查）。
+> 同一份手册在仓库里的**可读副本**在 `docs/skill/p2p-rag-peer/`（原件与副本须同步维护）。
 
 ---
 
@@ -197,7 +198,8 @@ packages/node/                 P2P 节点运行时
   src/cli.ts                   demo | serve | query | import | gen-corpus | gen-vector
 tools/                         语料工厂、评测器、报告工具（见 docs/experiments.md）
 fixtures/                      双侧共享的测试向量（test-vectors / chunk-parity / chunk-fuzz）
-.minimax/skills/p2p-rag-peer/  **peer 侧接入手册**（SKILL.md + protocol.md + troubleshooting.md）
+.minimax/skills/p2p-rag-peer/  **peer 侧接入手册原件**（SKILL.md + protocol.md + troubleshooting.md；模型侧自动加载）
+docs/skill/p2p-rag-peer/       同一份手册的**仓库内副本**（与原件同步维护）
 docs/                          设计、进度、实测、评测手册（见下）
 ```
 
@@ -207,7 +209,8 @@ docs/                          设计、进度、实测、评测手册（见下�
 
 | 文件 | 内容 |
 |---|---|
-| **`.minimax/skills/p2p-rag-peer/SKILL.md`** | **peer 侧接入手册**（使用者向）：能力边界 → 决策表 → serve 流程 → query 流程 → 输出逐行解读 → 故障速查 |
+| **`.minimax/skills/p2p-rag-peer/SKILL.md`** | **peer 侧接入手册（原件，模型侧自动加载）**：能力边界 → 决策表 → serve 流程 → query 流程 → 输出逐行解读 → 故障速查 |
+| `docs/skill/p2p-rag-peer/` | 同一份手册的**仓库内副本**（SKILL.md + protocol.md + troubleshooting.md + embed-query.ts），便于与 `docs/` 一起评审；**与原件须同步维护** |
 | `.minimax/skills/p2p-rag-peer/references/protocol.md` | 协议字段表、六个错误码、公告字段、指纹计算式 |
 | `.minimax/skills/p2p-rag-peer/references/troubleshooting.md` | 发现类 / 口径类 / 副本类 / 安全边界 / Windows 命令层面的「症状 → 原因 → 处置」 |
 | `docs/p2p-rag-design.md` | 主设计文档（方案 / 协议 / 路线图 / Kill Criteria） |
