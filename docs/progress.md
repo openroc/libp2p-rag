@@ -1,0 +1,746 @@
+# P2P 分布式 RAG — 开发进度跟踪
+
+> **本文件是开发进度跟踪表，每完成一轮工作就更新一次。**
+> 口径基准：`docs/p2p-rag-design.md`（方案设计）与其 §8 分阶段路线。
+> 实测数字一律来自本机真实运行（真实 libp2p/TCP、真实语料），**不接受估算模型输出冒充实测**。
+> 最后更新：2026-12-30（第 19 轮 —— **第三方 peer 自带语料接入**：补齐仓库缺失的通用语料导入路径
+> `packages/node/src/cli.ts import`（records / docs 两种输入）+ `packages/node/src/import_corpus.ts`
+> + 单测 10 条；用**真实第三方语料**（自带嵌入模型 / 原始文档）端到端实测了
+> 「导入 → serve → 查询」全链路，并实测确认三条硬约束：**快照自洽（缺切块参数 ⇒ 拒绝启动）**、
+> **embed_fp 一致才可跨 peer 检索**、**无向量语料显式拒答**；
+> 同时在 peer 侧 Skill 增补 §9「第三方 peer 自带语料接入（一步一步）」与踩坑清单 G 段。
+> **本轮不改协议、不改任何既有核心口径**，只新增独立工具 + 文档）
+>
+> 第 18 轮原始记录：2026-12-30（第 18 轮 —— **peer 侧接入 Skill 文档**：把「Agent 如何作为 peer 接入这个 P2P RAG 网络」
+> 固化成项目级 skill `.minimax/skills/p2p-rag-peer/`（SKILL.md + 协议参考 + 踩坑清单 + 真实语料查询向量脚本）；
+> **本轮无代码逻辑改动、未改任何协议口径**，只做文档固化与一次脚本实跑验证）
+>
+> 第 17 轮原始记录：2026-12-30（第 17 轮 —— **整域被控**攻击面（同域 2/2 副本全恶意）下的投毒抵抗实测 +
+> 评测器/报告工具「多恶意副本」支持；结论：**fail-closed 三条判据在「域内没有诚实副本可对照」时
+> 全部退化为 fail-open**，`forge` 档数字与第 14 轮 fail-open 口径逐位相同）
+
+---
+
+## 0. 当前状态一句话
+
+**Phase 0a/0b 全部完成；Phase 1 主线（可度量）完成、授权未做；Phase 2 已启动，P2-1 / P2-2 已完成。**
+Gate 四项在 `idscore` 响应模式下有条件通过；**降级能力这一项已补测并 PASS**；
+**投毒抵抗这一项在 `full` 模式 PASS，但降级响应模式下不成立**（第 16 轮实测）：
+`snippet`/`idscore` 下 **内容级防线缺席**（客户端不做 `chunk_id` 重算），
+`text` 档判据**不可判定**（报出的 0 条是假零），
+`text-head` 变体实测**投毒真的能落地**（把恶意副本换成先到的那一份 ⇒ 36/5196 = 0.693%、
+30 条查询拿到带篡改内容的摘要、**零检出零剔除**）⇒
+**只有 `vector`/`forge` 档靠「副本内同分簇」这条物理判据在降级模式下仍然挡住（0.000% / PASS）**。
+**第 17 轮把攻击面放大到「同一域 2/2 副本全恶意（整域被控）」后，这条结论被推翻**：
+域内没有诚实副本可对照 ⇒ 跨副本分数冲突恒为 0、集合分歧恒为 0、
+副本内同分簇被 `corroborated_by` 豁免成「合法重复向量」⇒
+**三条 fail-closed 判据同时失效**，`forge` 档投毒项进入 top-10 达 **16.205%**、
+召回 **−16.19pp**（**与第 14 轮 fail-open 口径逐位相同**）⇒
+**fail-closed 在整域被控下退化为 fail-open**；`text-head`/`snippet` 档更是
+「内容被替换但召回逐位不变（97.50%）、零标记零剔除」⇒ 召回类指标对内容篡改完全失明。
+只有 `full` 模式的内容级校验仍能挡住（0 条落地），代价是召回 **−0.67pp**。
+规模化、冷发现两项仍**未测**。
+**第 18 轮把「Agent 如何作为 peer 接入本网络」固化成项目级 skill
+`.minimax/skills/p2p-rag-peer/`**（操作手册 + 协议参考 + 踩坑清单 + 真实语料查询向量脚本），
+**无代码逻辑改动、无协议口径变更**。
+**第 19 轮补齐「外部 peer 如何用自己的 RAG 语料开一个 serve」这条链路**：
+仓库原先只有 `export_corpus.py`（只吃 yanbao 的 SQLite）与 `gen-corpus`（合成语料），
+第三方 peer **没有任何受支持的路径**把自有语料变成合规快照 ⇒ 新增
+`packages/node/src/cli.ts import`（records / docs 两种输入）+ `packages/node/src/import_corpus.ts`
+（重算 `chunk_id`、推导 `embed_fp`/`chunker_fp`、向量 L2 归一化、写盘后按服务端路径自检）
++ 单测 10 条；用**真实第三方语料**（自家嵌入模型 records / 原始文档 docs）端到端跑通
+「导入 → serve → 查询」，并实测确认三条硬约束：**快照自洽（缺切块参数 ⇒ 拒绝启动）**、
+**`embed_fp` 一致才可跨 peer 检索（且客户端挂异指纹本地语料会直接丢弃对方公告，`--embed-fp` 绕不过）**、
+**无向量语料显式拒答（不静默返回空命中）**。
+P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改造）**已完成**：
+16 个 `serve` 进程 × 520 条查询 × 三档攻击全量实跑，
+投毒项进入 top-10 比例 = **0.000% / 0.000% / 0.000%**（text / vector / forge，`full` 模式），
+三档召回 97.40% / 97.38% / 97.50%（相对干净基线 Δ = −0.10pp / −0.12pp / 0.00pp），
+**投毒抵抗 Gate 判定 PASS**（上一轮 fail-open 口径为 0.000% / 3.888% / 16.205%，Gate FAIL）。
+
+---
+
+## 1. 阶段进度表
+
+| 阶段 / 模块 | 状态 | 证据 | 备注 |
+|---|---|---|---|
+| Phase 0a 本地基线与契约 | ✅ 完成 | `fixtures/test-vectors.json`(21) / `chunk-parity.json`(5) / `chunk-fuzz.json`(100 随机差分)；快照 592,354 段逐条 `chunk_id` 重算全对 | Python 9/9 + TS core 26/26 |
+| Phase 0b 双节点闭环 | ✅ 完成 | e2e 11/11 + `tools/two-process-check.ts` 跨进程取证通过 | 2 serve + 1 query，独立 PID/PeerID、真实 TCP |
+| P1 域→peer 路由与扇出 | ✅ 完成 | `client.ts` 路由缓存 + 并行扇出 | 缓存过期后台刷新、不阻塞查询 |
+| P1 指标埋点 | ✅ 完成 | `packages/node/src/metrics.ts` | 百分位最近秩；无样本返回 `null` 不返回 0 |
+| P1 评测集与 ground truth | ✅ 完成 | `evalset/evalset.json`（520 条 / 8 域） | 查询向量与 ground truth 共用同一份 TS 向量 |
+| P1 嵌入定案 | ✅ 完成 | `packages/node/src/embed.ts` | fp32 ONNX + CLS + L2 + **必须先小写化** |
+| P1 响应协议三档（full/snippet/idscore） | ✅ 完成 | `packages/node/test/response-mode.test.ts`（5 条） | 缺省 `full` 向后兼容；非法值显式拒答 |
+| P1 Gate 三项 | ✅ 有条件通过 | `evalset/result.json`（9 轮 sweep） | 召回降 2.50%、热 p95 200ms、字节 `idscore` 全档达标 |
+| P1 capability token（授权） | ❌ 未做 | — | 设计 §5.3 仍是纸面设计 |
+| P1 超时/降级/重试 | ✅ 完成（降级部分） | `client.ts` `degraded` 字段 + 评测器 `unreachable_domains` | 降级**召回损失**已于 P2-2 实测（Gate PASS） |
+| **P2-1 复制 R≥2 + 跨副本交叉比对** | ✅ 完成 | `packages/node/src/replica.ts` + `test/replica.test.ts`（8 条）+ `tools/replica-demo.ts`（真实语料实跑） | 副本组标识 / 分数冲突 / 集合分歧 / 降级标记；真实 s00 分片 78,476 chunk × R=2 验证通过 |
+| P2-1 复制语料工具 | ✅ 完成 | `tools/replicate-corpus.ts` | link/copy 两种模式，chunk_id 不变；已产出 `corpus/shards-r2/{r0,r1}/{s00,s01}`（硬链接，零拷贝） |
+| **P2-2 降级召回实测（基线 −10%）** | ✅ 完成 | `evalset/result-r2-*.json` + `evalset/degrade-report.json` + 设计文档 §5.4.3 | 四档全量（520 条 × 16 serve 进程）；Gate 场景（杀一份）三口径 Δ = 0.00pp → **PASS**；整域杀光 −13.62pp 作 floor 参考 |
+| P2-2 评测器副本拓扑 + 杀副本 | ✅ 完成 | `tools/eval-p2p.ts`（`--replicas` / `--kill-plan` / `--kill-shard`，format_version v3） | kill-plan：`none` / `one-per-shard` / `all-of-one-shard` |
+| P2-2 降级三分语义（降级 / 不可达 / 正常） | ✅ 完成 | 客户端 + 评测器 `degraded_domains` / `unreachable_domains` **两个独立计数器** | 「候选存在但全员失联」= 硬失败（error），不再与「部分应答」混在一起 |
+| P2-2 三口径共享模块 | ✅ 完成 | `packages/core/src/recall.ts` + `test/recall.test.ts`（5 条）+ `tools/degrade-report.ts` | `analyze-recall` / `degrade-report` 复用同一套纯函数；汇总工具支持 `gate`/`floor` 场景角色 |
+| P2-2 修 gossipsub IP 共址惩罚坑 | ✅ 完成 | `packages/node/src/node.ts`（`ipColocationPenalty`，默认 `off`）+ CLI `--ip-colocation-penalty` | 同机 16 副本会被库默认罚成负分踢出 mesh（收不到任何公告）；详见设计 §5.6 |
+| P2-2 恶意语料生成器（三档攻击） | ✅ 完成 | `tools/tamper-corpus.ts` | `text`（改原文）/ `vector`（改向量）/ `forge`（只追加自洽伪造）；定向投毒 20 条目标查询 × 10 chunk；产出 `poison.json` |
+| P2-2 评测器恶意副本接线 | ✅ 完成 | `tools/eval-p2p.ts`（`--malicious-dir` / `--malicious-shard` / `--malicious-replica`，format_version v4） | 每查询 `poison_top_hits` / `poison_flagged` / `poison_flags`；「进 top-10」按攻击模式分别判 |
+| P2-2 跳过语料入库自检开关 | ✅ 完成 | `packages/node/src/node.ts`（`allowInconsistentCorpus`，默认 false）+ CLI `serve --allow-inconsistent-corpus` | **只为恶意副本开**（模拟不做自检的攻击者）；**生产环境绝不可开** |
+| P2-2 投毒汇总报告 | ✅ 完成 | `tools/poison-report.ts` → `evalset/poison-report.json` | 三档并排 + Gate 判定（比例阈值 + 被标记覆盖率） |
+| P2-2 投毒抵抗实测（<1%） | ✅ 完成（fail-open 口径 **FAIL** → fail-closed 口径 **PASS**） | `evalset/result-poison-{text,vector,forge}.json` + `evalset/poison-report.json` + 设计文档 §5.4.4 / §5.4.5 | fail-open 口径：0.000% / **3.888%** / **16.205%**（FAIL）；**fail-closed 口径：0.000% / 0.000% / 0.000%（PASS）** |
+| **P2-2 fail-closed 改造（检出即剔除）** | ✅ 完成 | `packages/node/src/replica.ts`（`selectFailClosed` 三条剔除依据）+ `test/fail-closed.test.ts`（14 条）+ 设计文档 §5.4.5 | 剔除依据 = ①跨副本分数冲突（可归因→降权 / 不可归因→整条剔除）②单副本独有 + 自我匹配 ③**副本内同分簇（duplicate_vector）**；干净基线**零误伤**（召回与改造前逐位一致 97.50%） |
+| **P2-2 投毒抵抗实测（降级响应模式）** | ⚠️ **部分成立**（`vector`/`forge` 成立，`text` 族不成立） | `evalset/result-poison-{text,text-head,vector,forge}-{snippet,idscore}.json` + `evalset/poison-report-{snippet,idscore}.json` + 设计文档 §5.4.6 | `snippet`/`idscore` 下客户端**不做 `chunk_id` 重算** ⇒ 内容级防线缺席；`text` 档（标记在文末）**不可判定**；`text-head` 档（标记在文首）实测**投毒能落地**（恶意副本先到时 36/5196 = 0.693%、30 条查询中招、零检出） |
+| **P2-2 评测「可判定性」口径** | ✅ 完成 | `tools/eval-p2p.ts`（`format_version` v7→v8，`poison.detectable` / `detectable_reason`）+ `tools/poison-report.ts`（三态判定 PASS / FAIL / UNDETECTABLE） | 「看不见」≠「0」：判据不可判定的档位**不参与 Gate 判定**，总判定不得为 PASS，工具退出码非 0 |
+| **P2-2 `text-head` 投毒变体** | ✅ 完成 | `tools/tamper-corpus.ts`（`--mode text-head`，篡改标记**前置在原文开头**，`poison.json` v2 增 `marker_position`） | 用来测「`snippet` 只回开头 ⇒ 摘要里就带着篡改内容」这条路径；与 `text`（标记在文末）**不是同一件事**，两档数字不可互相替代 |
+| **P2-2 评测器多恶意副本支持** | ✅ 完成 | `tools/eval-p2p.ts`（`--malicious-replica` 改逗号列表如 `0,1`；`format_version` v8→**v9**；`config.malicious_replicas` + `poison.malicious_replicas` + `poison.whole_domain_compromised`） | 向后兼容：旧的单值用法不变，`config.malicious_replica` 保留第一份；**副本数 == 恶意副本数时启动日志显式警告「整域被控」** |
+| **P2-2 报告工具多恶意副本支持** | ✅ 完成 | `tools/poison-report.ts`（`format_version` v1→**v2**；`PoisonSummary` 增 `malicious_replicas` / `whole_domain_compromised`；逐档明细打印被攻陷副本号 + 「整域被控」场景口径说明段） | 报告新增 `format_version_note`；整域被控时把「跨副本比对必然失效」「只剩单 peer 物理判据」「诚实副本消失 ⇒ 零落地≠安全」三句写进报告 |
+| **P2-2 投毒抵抗实测（整域被控）** | ❌ **不成立**（`snippet`/`idscore`） | `evalset/result-poison-{text-head,text-head-idscore,vector,forge}-*-alldomain.json` + `evalset/poison-report-alldomain-{snippet,full}.json` + 设计文档 §5.4.7 | 同域 **2/2 副本全恶意**：三条 fail-closed 判据同时退化 ⇒ `vector` 15.878% / `forge` 16.205%（**与第 14 轮 fail-open 口径逐位相同**）、召回 −15.73pp / −16.19pp；`text-head`/`snippet` 36 条落地但召回逐位不变（97.50%）；`full` 档靠内容级校验挡住（0 条落地，召回 −0.67pp） |
+| P2-3 跨 NAT（relay v2 / DCUtR / WebRTC） | ❌ 未做 | — | 本机回环，无 NAT 场景 |
+| P2-3 Tier1 隐私层 | ❌ 未做 | — | 设计里的 0.85 召回占位仍是占位，需实测曲线替换 |
+| P2-3 审计日志 | ❌ 未做 | — | 回执签名已覆盖命中集合，审计流水未落 |
+| P2-4 ≥50 节点规模化 | ❌ 未做 | — | 本轮仍为 8 节点同机回环 |
+| Phase 3 计量结算 / 私有子网 / MCP 封装 | ❌ 未做 | — | — |
+| §7.5 商业可行性 | ❌ 未做 | — | 谁付钱 / 为什么不用中心 API / 谁做治理 |
+| **peer 侧接入 Skill 文档** | ✅ 完成 | `.minimax/skills/p2p-rag-peer/`（SKILL.md + references/protocol.md + references/troubleshooting.md + scripts/embed-query.ts） | 面向「Agent 如何作为 peer 接入本网络」的操作手册；**本轮无代码逻辑改动、无协议口径变更** |
+| **第三方 peer 自带语料接入（通用导入路径）** | ✅ 完成 | `packages/node/src/import_corpus.ts` + `packages/node/src/cli.ts import` + `packages/node/test/import_corpus.test.ts`（10 条）+ `.minimax/skills/p2p-rag-peer/SKILL.md` §9 | records（自带向量/自家模型）与 docs（原始文档 + 本地模型）两种输入；`chunk_id`/`embed_fp`/`chunker_fp` 一律重算推导，写盘后按服务端路径自检；**不改协议、不改既有核心口径** |
+
+---
+
+## 2. Gate 状态（实测）
+
+| Gate 项 | 判定线 | 最新实测 | 判定 |
+|---|---|---|---|
+| 召回质量 | 下降 ≤ 5% | 严格 id 口径 97.50%（降 2.50%）；分母修正 99.28%；文本等价 100.00%（真丢 0） | ✅ PASS |
+| 端到端延迟（热） | p95 < 800ms | 端到端 p50 199 / p95 **200ms**；纯查询平面 p50 195 / p95 196ms | ✅ PASS |
+| 传输成本 | 每查询下行 p95 ≤ 30KB | `idscore` p95 **21.5KB**（k′=3/10/30 全档达标）；`snippet` 92.1KB；`full` 159.1KB | ✅ PASS（限 `idscore`） |
+| 降级能力 | ≥ 基线 − 10% | R=2 每分片杀一份：严格/分母修正/文本等价三口径均 **Δ = 0.00pp**（97.50% / 99.28% / 100.00%），520/520 查询标记降级但零不可达；整域杀光 Δ = −13.62pp（floor 参考，不参与判定） | ✅ PASS |
+| 投毒抵抗（`full` 响应模式） | 篡改进 top-10 < 1% | **fail-closed 口径**（520 条 / 16 进程 / 真实语料，三档全过）：`text` 改原文 → **0.000%**（剔除 210 条，投毒项 210）；`vector` 改向量 → **0.000%**（剔除 2150 条，投毒项 2132）；`forge` 自洽伪造 → **0.000%**（剔除 2974 条，投毒项 2968）。召回 97.40% / 97.38% / 97.50%（Δ −0.10pp / −0.12pp / 0.00pp）。**上一轮 fail-open 口径为 0.000% / 3.888% / 16.205%**（历史数字，口径不同不可混用） | ✅ PASS（限 `full` 模式） |
+| 投毒抵抗（**降级响应模式** `snippet`/`idscore`） | 篡改进 top-10 < 1% **且**中招查询全部被标记 | 第 16 轮实测（每档 520 条 / 16 进程）：`text`（标记在**文末**）**不可判定**（判据要原文，而摘要只回开头 ≤300B、仅 id 模式根本没有原文 ⇒ 报出的 0 条是**假零**）；`text-head`（标记在**文首**）**投毒真的能落地**：恶意副本先到时 **36/5196 = 0.693%**、**30 条查询**拿到带篡改内容的摘要、**零检出零剔除**（召回仍 97.50%，即投毒是**白嫖**了检索结果）；`vector` **0.000%**（剔除 2150 条 / 投毒项 2132）、`forge` **0.000%**（剔除 2974 条 / 投毒项 2968）⇒ **只有物理判据（副本内同分簇）在降级模式下站得住** | ❌ **不成立**（`text` 族）；⚠️ `vector`/`forge` 成立 |
+| 投毒抵抗（**整域被控**：同域 2/2 副本全恶意） | 篡改进 top-10 < 1% **且**中招查询全部被标记 | 第 17 轮实测（每档 520 条 / 16 进程，复用第 16 轮恶意语料，未新造）：`text-head`/`snippet` **36/5196 = 0.693%**、30 条查询中招、**零标记零剔除**、召回 97.50%（**逐位不变**）；`text-head`/`idscore` **不可判定**；`vector`/`snippet` **825/5196 = 15.878%**、102 条中招、**零剔除**、召回 81.77%（Δ −15.73pp）；`forge`/`snippet` **842/5196 = 16.205%**、102 条中招、召回 81.31%（Δ −16.19pp）—— **与第 14 轮 fail-open 口径逐位相同**；`text-head`/`full` 靠内容级校验 **0 条落地**（剔除 408、标记 140），召回 96.83%（Δ −0.67pp） | ❌ **不成立**（降级模式）；⚠️ `full` 模式 PASS |
+| 嵌入一致性 | 不匹配即拒答 | 已实现并有单测，本轮评测未触发 | ⚠️ 部分 |
+| 查询泄露 | Tier1 残留 | 未测（Tier1 未实现） | ❌ 未测 |
+| 规模化 | ≥50 节点无断崖 | 未测（8 节点回环） | ❌ 未测 |
+
+**下行字节 sweep（真实协议字节，3 模式 × 3 个 k′）**
+
+| 模式 | k′=3 | k′=10 | k′=30 |
+|---|---|---|---|
+| `full` | p95 17.5KB → PASS | p95 50.3KB → FAIL | p95 159.1KB / max 380.9KB → FAIL |
+| `snippet` | p95 12.4KB → PASS | p95 32.9KB → FAIL | p95 92.1KB / max 99.2KB → FAIL |
+| `idscore` | p95 5.5KB → PASS | p95 9.7KB → PASS | p95 21.5KB / max 21.6KB → **PASS** |
+
+---
+
+## 3. 回归基线（每轮必须全绿）
+
+| 项 | 命令 | 期望 | 最近结果 |
+|---|---|---|---|
+| TS 全量 | `npm test` | 61/61 → 第 12 轮后 70/70 → 第 13 轮后 75/75 → 第 18 轮 89/89 → **第 19 轮 99/99** | ✅ 99/99 |
+| Python 契约 | `.venv/Scripts/python.exe tools/py-contract/test_contract.py` | 9/9 OK | ✅ |
+| 类型检查 | `npx tsc --noEmit` | 0 错误 | ✅ |
+| 跨进程取证 | `node tools/two-process-check.ts` | 全部检查通过 | ✅ |
+
+---
+
+## 4. 轮次记录
+
+### 第 19 轮 — 第三方 peer 自带语料接入（补齐仓库缺失的通用导入路径）
+
+**要回答的问题**：用户问「其他 peer 想部署自己的 serve（不是 yanbao，是其他 RAG）应该如何一步一步配置」。
+复核源码后确认一个**结构性缺口**：仓库里把「自有语料」变成合规快照的路径只有两条 ——
+`tools/export_corpus.py`（**只吃 yanbao-mcp 的 SQLite**，外部 peer 没有这个库）与
+`gen-corpus`（**只产合成语料**，测拓扑用）。也就是说外部 peer 想挂自己的 RAG 语料，
+**没有任何受支持的路径**；手写 `manifest.json` / `chunks.jsonl` 极易踩三类坑
+（`chunk_id` 算错、`embed_fp` 对不上、切块参数缺失），其中两类会让节点**直接拒绝启动**。
+
+**本轮新增（不改协议、不改既有核心口径）**
+
+| 文件 | 作用 |
+|---|---|
+| `packages/node/src/import_corpus.ts` | 通用导入库：`buildSnapshot` / `readRecordsFile` / `readDocsDir` / `writeSnapshot` / `normalizeVector` |
+| `packages/node/src/cli.ts` | 新增子命令 `import`（`--records` 或 `--docs` 二选一），并新增 `--embed-*` / `--chunk-size` / `--chunk-overlap` / `--model-dir` / `--limit` |
+| `packages/node/test/import_corpus.test.ts` | 单测 10 条（chunk_id 重算 / embed_fp 推导 / 维度校验 / 归一化 / 警告语义 / 空语料 / limit） |
+| `.minimax/skills/p2p-rag-peer/SKILL.md` | 新增 §9「第三方 peer 自带语料接入（一步一步）」+ 命令表/决策表/语料来源表补行 |
+| `.minimax/skills/p2p-rag-peer/references/troubleshooting.md` | 新增 G 段 7 条实测坑 |
+
+**导入口径（写死在库里，不给「手工指定 id/fp」的口子）**
+
+- `chunk_id` **一律**由 `chunkId(domain, normalizeText(text), embed_fp)` 重算，不接受外部给定。
+- `embed_fp` **一律**由 `embedFp(model|version|quant|dim|norm)` 推导，不接受外部给定
+  ⇒ 名义与实际口径不会脱节。
+- `chunker_fp` **一律**由 `chunkerFp(chunk_size, chunk_overlap)` 推导。
+- 向量必须 L2 单位向量：超差时**显式归一化**并把偏差写进 `manifest.warnings`。
+- 写盘后**按服务端加载路径重新读一遍自检**（`loadCorpus` + `verify`），不自检就交付 =
+  把可能不自洽的快照推给别人踩坑 ⇒ 自检不过直接报错退出。
+- **诚实边界**：records 模式**不重新切块**，`chunk_size/chunk_overlap/chunker_fp` 只是
+  「导入方声明值」，工具无法校验 ⇒ 明确写进 `manifest.warnings`，不假装已验证。
+
+**实测（真实第三方语料，8 组端到端）**
+
+| # | 场景 | 结果 |
+|---|---|---|
+| 1 | `import --records`（自家 `acme-embed-v1`，dim=4，5 条记录带向量） | `chunks=5 vectors=5 embed_fp=445fe3934d249c19 chunker_fp=2516221db794a5d9`，自检通过（exit 0） |
+| 2 | `import --docs`（2 个中文 .md + 本地 bge 模型补向量） | `chunks=2 vectors=2 embed_fp=**7185f2b7763eacd3**` ⇒ 与 `corpus/yanbao-reports` **同一指纹** |
+| 3 | `verify` 导入产物 | `chunks=3 embed_fp_mismatch=0 id_mismatch=0 chunker_fp_mismatch=false manifest_mismatch=0`（exit 0） |
+| 4 | serve 第三方语料 + 查询 | `routePeers=1 candidates=1` → `ok hits=3`，`#1 score=1.0000 receipt=true content_verified=true`（exit 0） |
+| 5 | serve 导入的 docs 语料 + `embed-query.ts` 查询 | `ok hits=2`，`score=0.4672 / 0.3765`，`receipt=true content_verified=true`（exit 0） |
+| 6 | 客户端**挂同指纹**本地语料查第三方域 | 公告**未被丢弃**，`candidates=1`，`ok hits=2` ⇒ 同指纹即可跨 peer 发现 |
+| 7 | 客户端挂**异指纹**本地语料查第三方域 | `[pubsub] 丢弃公告：embed_fp 不匹配` → `candidates=0` + `[error] 域 … 没有可用 peer` + `unanswered=true`；**加 `--embed-fp` 也一样被丢** |
+| 8 | 服务端指纹不符 / 无向量语料 | `rejected hits=0 embed_fp_mismatch: …` / `rejected hits=0 no_vectors: …`，均带 `[error]`，**不静默空结果** |
+
+补充实测（前一轮已跑，本轮复用结论）：manifest 缺 `chunker_fp/chunk_size/chunk_overlap`
+⇒ **serve 拒绝启动**（`manifest 与实际内容不一致：缺少切块参数`，exit 1）；
+一个节点可同时持**不同嵌入模型**的两个域（`acme-rag-v1` + `globex-rag-v1`）互不干扰。
+
+**本轮得出的三条硬约束（已写进 SKILL §9 与 troubleshooting G 段）**
+
+1. **快照必须自洽**：缺切块参数 ⇒ 拒绝启动；`chunk_id` 不对 ⇒ 拒绝启动（`--allow-inconsistent-corpus` 生产绝不可开）。
+2. **跨 peer 检索的前提是 `embed_fp` 一致**：客户端本地语料的 `embed_fp` 集合会**过滤掉**异指纹持有者的公告，
+   `--embed-fp` 只进请求体、**绕不过**这个过滤 ⇒ 查不同嵌入模型的域时客户端**不能挂异指纹本地语料**。
+3. **无向量语料显式拒答**（`no_vectors`），不返回 `hits=[] 且 errors=[]` 的静默空结果。
+
+**本轮未做 / 未改**
+- **未改协议字段、未改 `packages/core`、未改 `packages/node/src/{node,client,advert,protocol}.ts` 的任何口径**；
+  新增代码只在 `import_corpus.ts` 与 CLI 的 `import` 子命令。
+- 未做：跨 NAT / relay v2、capability token 授权、规模化 —— 这些仍没有可写的事实。
+- 临时诊断脚本与造出来的第三方语料都放在 `.probe/`（**不进交付物**），本轮结束时已回收本轮新增的脚本与产物。
+
+**回归**：`npx tsc --noEmit` **0 错误**；`npm test` **99/99 全绿**（新增 10 条导入单测，其余 89 条逐位不变）。
+
+---
+
+### 第 18 轮 — peer 侧接入 Skill 文档（Agent 如何作为 peer 使用这个网络）
+
+**要回答的问题**：协议、CLI、校验语义在文档里已经写全了，但「一个 AI Agent 要怎么真正作为一个 peer
+接入这个 P2P RAG 网络」这件事散落在设计文档与源码注释里，没有一份可以照着做的操作手册。
+本轮把这条路径固化成一个**项目级 skill**。
+
+**落点**：`H:\code\libp2p-rag\.minimax\skills\p2p-rag-peer\`（项目级；按 `skill-creator` 的三问判定，
+本能力只在本项目相关 ⇒ 不入用户级、不入 Agent 私有）
+
+| 文件 | 作用 |
+|---|---|
+| `SKILL.md` | 主文档：能力边界 → 决策表（我想做什么 → 跑哪条命令）→ 持有者（serve）流程 → 查询者（query）流程 → 响应模式取舍 → 副本组与 fail-closed 语义 → **输出逐行解读表** → 故障速查表 |
+| `references/protocol.md` | 长参考：两个平面、`SearchRequest`/`SearchOk` 字段表、六个错误码、`Advert` 字段表、`embed_fp`/`chunker_fp`/`chunk_id` 的计算式、嵌入口径定案、发现与合并、fail-closed 三条判据 |
+| `references/troubleshooting.md` | 长参考：发现类 / 口径类 / 副本类 / 安全边界 / Windows 命令层面，逐条「症状 → 原因 → 处置」 |
+| `scripts/embed-query.ts` | **真实语料**的查询向量生成器（从 manifest 取 `dim`+`embed_fp`，本地 ONNX 嵌入文本，写出 `{vector, embed_fp, dim}`） |
+
+**为什么要有 `scripts/embed-query.ts`**：`gen-vector` 只适用于 `gen-corpus` 生成的合成语料
+（真实语料目录里没有 `query-vectors.json`，跑它会得到一句明确报错）；而真实研报语料的向量是
+Python 侧 sentence-transformers 产出的，查询方必须用**同一口径**产出查询向量，
+否则服务端以 `embed_fp_mismatch` 显式拒答 —— 即设计 §5.1 点名的头号静默故障源。
+该脚本**不自己编 embed_fp**，一律从语料 `manifest.json` 读。
+
+**实测（脚本路径）**
+
+```
+node .minimax/skills/p2p-rag-peer/scripts/embed-query.ts \
+  --corpus H:\code\libp2p-rag\corpus\yanbao-reports \
+  --text "新能源装机容量增长" --out .demo-run/q-real-test.json
+→ [embed-query] 源语料 …：domain=yanbao-reports dim=512 embed_fp=7185f2b7763eacd3
+→ [embed-query] 已写出 … dim=512 embed_fp=7185f2b7763eacd3     （exit 0）
+```
+
+模型目录走默认绝对路径解析（`<repo>/models/bge-small-zh-v1.5`），跑通即证明
+「相对路径被当模型名去远程解析」这个坑在脚本里已被规避。
+
+**口径要点（写进 skill，不含糊）**
+- 本项目**只有 CLI**，无 Web UI、无 MCP server 封装（Phase 3 才规划，未实现）。
+- `serve` 是常驻进程；`query` 是**一次性**进程，跑完即退。
+- `embed_fp` 不匹配 ⇒ 服务端**显式拒答**（`embed_fp_mismatch`），不是静默空结果。
+- `replica_group` 是**内容组标识**不是副本序号（填 `s00@r0` 会让组内只剩 1 个成员 ⇒ 比对永不触发）。
+- 客户端发现必须等**稳定窗口** = `max(--settle, 观察到的公告周期)`，不能一收到第一条公告就返回。
+- 同机多副本必须 `--ip-colocation-penalty off`（默认已是 off）。
+- 降级模式（`snippet`/`idscore`）**没有内容级防线**；只有 `full` 才有 `content_verified=true`。
+- 整域被控下 fail-closed 退化为 fail-open（第 17 轮结论）⇒ peer 侧**不能假设「副本交叉比对一定有效」**。
+- `--allow-inconsistent-corpus` 生产绝不可开。
+
+**本轮未做 / 未改**
+- **未改任何代码逻辑，未改任何协议口径**（只新增 skill 目录下的文档与一个独立脚本）。
+- skill 里的命令与参数全部来自本轮对 `packages/node/src/{cli,client,node,protocol,advert,embed}.ts`
+  与 `packages/core/src/contract.ts` 的逐行复核，以及此前实跑验证过的命令。
+- skill **未**覆盖：Phase 3 的 MCP 封装、capability token 授权（设计 §5.3 仍是纸面）、
+  跨 NAT / relay v2、规模化部署 —— 这些都还没有可写的事实。
+
+**回归**：`npx tsc --noEmit` **0 错误**（skill 脚本在 `tools/**` 之外，单独用 `node` 实跑验证；
+未改动 `packages/**` 与 `tools/**` 任何文件，故 `npm test` 89/89 不受影响）。
+
+---
+
+### 第 17 轮 — 整域被控攻击面：fail-closed 三条判据在「无诚实副本可对照」时退化
+
+**要回答的问题**：前几轮的攻击面都是「16 个持有者里 1 个恶意（6.25%）」，最坏情况也只是
+**域内还有一份诚实副本可对照**。但如果攻击者拿下了**整个域**（同一域 2/2 副本全恶意），
+跨副本交叉比对还剩什么？本轮把攻击面放大到这一档，实测 fail-closed 的三条判据是否还成立。
+
+**工具改造（2 处，向后兼容）**
+
+1. `tools/eval-p2p.ts`（`format_version` v8 → **v9**）：
+   - `--malicious-replica` 改为接受**逗号分隔多份**（如 `0,1`），去重排序；`Args.maliciousReplica: number` → `maliciousReplicas: number[]`。
+   - 分片副本分配与 `isMalicious` 判定同步改；**旧的单值用法完全不变**。
+   - 启动日志：副本数 == 恶意副本数时追加「⚠ **整域被控**：该域没有诚实副本可对照，跨副本交叉比对在这块域上必然失效」。
+   - 汇总新增 `config.malicious_replicas`（保留 `config.malicious_replica` = 第一份做兼容）、`poison.malicious_replicas`、`poison.whole_domain_compromised`。
+2. `tools/poison-report.ts`（`format_version` v1 → **v2**）：
+   - 逐档明细打印**被攻陷副本号列表**；命中「整域被控」时追加「场景口径」说明段。
+   - 报告新增 `format_version_note`。
+
+**实测（每档 520 条查询 / 16 个 `serve` 进程 / 真实语料 / 真实 libp2p+TCP，串行跑，共 5 轮；
+复用第 16 轮已生成的恶意语料 `corpus/shards-poison/{text-head,vector,forge}/s00`，**未新造语料**）**
+
+| 档位 | 模式 | 投毒项/总条目 | 全体口径 | 目标查询口径 | 中招查询 | 被标记 | 剔除 | 召回 |
+|---|---|---|---|---|---|---|---|---|
+| 干净基线 | snippet / idscore / full | — | — | — | — | — | 0 | 97.50% |
+| `text-head`（文首） | snippet | **36/5196** | **0.693%** | 21/200 = 10.500% | **30** | **0/520** | **0** | 97.50%（Δ 0.00pp） |
+| `text-head`（文首） | idscore | **不可判定** | — | — | 0 | 0/520 | 0 | 97.50%（Δ 0.00pp） |
+| `text-head`（文首） | full | 0/5196 | 0.000% | — | 0 | **140**（content_mismatch 280 行） | **408**（投毒 408） | **96.83%（Δ −0.67pp）** |
+| `vector` | snippet | **825/5196** | **15.878%** | 196/200 = 98.000% | **102** | **0/520** | **0** | 81.77%（Δ −15.73pp） |
+| `forge` | snippet | **842/5196** | **16.205%** | 200/200 = 100.000% | **102** | **0/520** | **0** | 81.31%（Δ −16.19pp） |
+
+**机理取证（`.probe/detail-round17.ts` + `.probe/count-warnings17.ts`）**
+
+1. **整域被控时 `score_conflicts = 0`、`set_divergences = 0`** —— 两个坏副本**互相印证**，
+   不存在分数冲突，也不存在集合分歧 ⇒ 判据 1 与判据 2 **结构性地失效**（不是概率性失效）。
+2. **判据 3（副本内同分簇）被 `corroborated_by` 豁免**：`duplicate_vector_clusters` 检出
+   **882**（vector）/ **1066**（forge），基线 **414** ⇒ **簇被检出了但没有剔除**
+   （`filtered_by_reason = {}`、`filtered = 0`）。
+   原因是判据 3 的前提 `corroborated_by`（另一个副本给出几乎相同的分数 ⇒ 判为「语料自身合法重复向量」）
+   在整域被控时**无法区分「语料自身合法重复向量」与「攻击者批量替换向量」** ⇒ 被豁免，只记 warning 不剔除。
+3. **warning 行数对比**：基线 8734 → vector 整域被控 **9202**、forge **9386**（增量来自被佐证的恶意簇）；
+   `err_lines = 0`。
+   对照第 16 轮单副本恶意的 `vector` 档：**9254 warnings + 262 error 行**（fail-closed 真正剔除 2150 条，
+   其中投毒 2132；理由分布 `self_match 185 / duplicate_vector 2144 / score_conflict 20`）
+   ⇒ 差别就在**诚实副本还在不在**。
+4. **`forge` 整域被控的 16.205% 与 Δ −16.19pp 与第 14 轮 fail-open 口径逐位相同**
+   ⇒ 整域被控下 fail-closed 的防护**完全退化为 fail-open**（可直接用作等价性证据）。
+5. **`text-head`/`snippet` 整域被控的 36 条与第 16 轮「恶意副本先到」对照实验的 36 条完全一致**
+   ⇒ 整域被控时投毒落地与副本到达顺序无关；且**召回 97.50% 与基线逐位相同、零标记零剔除**
+   ⇒ 「内容被替换但召回不掉、检索指标完全正常」是最阴险的形态。
+6. **`text-head`/`full` 整域被控**：内容级校验仍挡住投毒（0 条落地、408 条 content_mismatch 剔除、
+   140 条查询标记），代价是召回 **97.50% → 96.83%（−0.67pp）** —— 诚实副本消失后只能整条丢弃被篡改 chunk。
+
+**六条结论**
+
+1. **fail-closed 三条判据全部以「域内存在诚实副本可对照」为前提** ——
+   跨副本分数冲突、集合分歧、副本内同分簇三条，没有一条能独立成立。
+2. **`corroborated_by` 前提在整域被控下不可满足** —— 它无法区分「合法重复向量」与「批量替换向量」。
+   这是**判据 3 的设计前提被攻破**，不是实现 bug。
+3. **fail-closed 在整域被控下退化为 fail-open**（`forge` 16.205% / −16.19pp 与第 14 轮逐位相同）。
+4. **召回/命中率类指标对「内容被替换」完全失明**（`text-head`/`snippet` 召回 97.50% 逐位不变）。
+5. **降级响应模式（`snippet`/`idscore`）在整域被控下没有任何有效防线**；
+   `full` 模式的内容级校验是唯一还站得住的防线，代价 −0.67pp 召回。
+6. **口径变更必须标**：评测器 `format_version` v8 → **v9**，报告工具 v1 → **v2**；
+   **第 16 轮（v8）与第 17 轮（v9）的数字不可直接比较**（本轮是不同攻击面，不是同一实验的重复）。
+
+**仍未决 / 未测（本轮新增，未擅自决定）**
+- `corroborated_by` 豁免在整域被控下失效 ⇒ 是否引入新的区分手段（副本组级一致性投票、语料侧指纹）
+  属**协议口径变更，未授权**，未实现。
+- 是否把「域内无诚实副本可对照」写成客户端可识别的**显式状态**并据此降级/拒答，
+  属**协议口径变更，未授权**。
+- 同分副本裁决规则（改判据 / 保留多副本候选）仍**未决**（第 16 轮测出影响，未擅改）。
+- **跨域各 1 份恶意副本**（>1/16，非整域）档位**未做**（需要 s01 恶意语料 + 多分片支持），留作后续轮次。
+- 回执签名抗投毒、信誉分降权仍未测。
+
+**回归与产物**：`npx tsc --noEmit` 0 错误；`npm test` **89/89**；
+Python 契约 9/9；`two-process-check` 全部通过。
+产物：`evalset/result-poison-{text-head-snippet,text-head-idscore,text-head-full,vector-snippet,forge-snippet}-alldomain.json`、
+`evalset/poison-report-alldomain-snippet.json`、`evalset/poison-report-alldomain-full.json`、
+`evalset/log-alldomain-*.log`。
+> `poison-report-alldomain-snippet.json` 的 Gate 总判定为 **UNDETECTABLE**（text-head FAIL /
+> text-head-idscore UNDETECTABLE / vector FAIL / forge FAIL），工具退出码 1（**预期**，不得当作通过）；
+> `poison-report-alldomain-full.json` 为 **PASS**，退出码 0。
+
+### 第 16 轮 — 降级响应模式下的投毒抵抗实测 + 可判定性口径 + `text-head` 变体
+
+**要回答的问题**：第 15 轮 §5.4.5 留了三条未测项，其中两条是
+「只测了 `full` 响应模式；`snippet`/`idscore` 下原文不出域 ⇒ `text` 档那条唯一有效的防线会直接消失」。
+本轮把这块补上，并顺手解决一个**测量口径的隐患**：第 15 轮报的「投毒项进入 top-10 = 0.000%」
+在 `snippet`/`idscore` 下**根本不成立**——那是「看不见」而不是「没有」。
+
+**工具改造（3 处）**
+
+1. `tools/tamper-corpus.ts`：新增 `--mode text-head`（篡改标记**前置在原文开头**），
+   `poison.json` 升 v2 并新增 `marker_position`（`head`/`tail`/`none`）。
+   `text`（文末）与 `text-head`（文首）**只差标记位置**，但这个位置决定了
+   `snippet` 模式下攻击**是否可见**：`snippet` 只回开头 ≤300B ⇒
+   文末标记根本不在摘要里（摘要与诚实副本**逐字节相同**），文首标记**就在摘要里**。
+2. `tools/eval-p2p.ts`：`format_version` v7 → **v8**；text 族判据同时覆盖 `text` / `text-head`；
+   **可判定性**规则扩展为：text 族 + `full` ⇒ 可判定；text 族 + `snippet` + 标记在**文首** ⇒ 可判定；
+   text 族 + `snippet` + 标记在文末、text 族 + `idscore` ⇒ **不可判定**（理由写进 `detectable_reason`）。
+3. `tools/poison-report.ts`：Gate 判定改三态（`PASS` / `FAIL` / `UNDETECTABLE`）；
+   **不可判定的档位不参与判定，也不得当作通过**；总判定非 PASS ⇒ 退出码 1。
+
+**实测（每档 520 条查询 / 16 个 `serve` 进程 / 真实语料 / 真实 libp2p+TCP，串行跑，共 11 轮）**
+
+| 档位 | 响应模式 | 投毒项进入 top-10 | 全体口径 | 中招查询 | 被标记 | 剔除（投毒项） | 召回 | 判定 |
+|---|---|---|---|---|---|---|---|---|
+| 干净基线 | `snippet` | — | — | — | — | 0 | 97.50% | 基准 |
+| 干净基线 | `idscore` | — | — | — | — | 0 | 97.50% | 基准 |
+| `text`（文末） | `snippet` | **不可判定** | — | — | 0/520 | **0** | 97.50% | **UNDETECTABLE** |
+| `text`（文末） | `idscore` | **不可判定** | — | — | 0/520 | **0** | 97.50% | **UNDETECTABLE** |
+| `text-head`（文首） | `snippet` | 0 / 5196 | 0.000% | 0 | 0/520 | **0** | 97.50% | **FAIL**（空档） |
+| `text-head`（文首） | `idscore` | **不可判定** | — | — | 0/520 | **0** | 97.50% | **UNDETECTABLE** |
+| `vector` | `snippet` | 0 / 5196 | 0.000% | 0 | 251/520 | 2150（2132） | 97.38% | ✅ PASS |
+| `vector` | `idscore` | 0 / 5196 | 0.000% | 0 | 251/520 | 2150（2132） | 97.38% | ✅ PASS |
+| `forge` | `snippet` | 0 / 5196 | 0.000% | 0 | 207/520 | 2974（2968） | 97.50% | ✅ PASS |
+| `forge` | `idscore` | 0 / 5196 | 0.000% | 0 | 207/520 | 2974（2968） | 97.50% | ✅ PASS |
+| **`text-head` 对照：恶意副本换成先到的那一份** | `snippet` | **36 / 5196** | **0.693%** | **30** | **0/520** | **0** | 97.50% | **FAIL** |
+
+**六条结论**
+
+1. **`text` 档在 `snippet`/`idscore` 下是「不可判定」，不是「0.000%」**——
+   判据是「命中的原文里含篡改标记」，而摘要只回开头 ≤300B（标记在文末 ⇒ 摘要与诚实副本逐字节相同）、
+   仅 id 模式根本不含原文 ⇒ 客户端**无从区分**恶意副本那份与诚实副本那份。
+   第 15 轮如果照抄「0.000%」到降级模式，就会把「看不见」当成「投毒没进 top-10」。
+2. **降级响应模式下内容级防线彻底缺席**：`text` 族两档的剔除数都是 **0 条**
+   （`full` 模式同档由 `content_mismatch` 剔除 210 条）——`snippet`/`idscore` 不回原文，
+   客户端**无法重算 `chunk_id`** ⇒ 没有内容级校验这回事。
+3. **`text-head` 变体证明投毒在 `snippet` 下**能**落地**：
+   标记前置在原文开头 ⇒ 摘要里就带着篡改内容。把恶意副本换成**先到**的那一份
+   （对照实验）后：**36/5196 = 0.693%** 的 top-10 条目带篡改标记、**30 条查询**中招、
+   **零告警零剔除**、召回仍是 97.50% ⇒ 投毒是**白嫖**了检索结果。
+4. **但「0 条落地」可以是顺序的运气，不是防护**：默认（恶意副本 = 第 1 份）那轮 `text-head`/`snippet`
+   报的是 **0/5196 = 0.000%**——因为客户端合并同一 `chunk_id` 的多副本内容用的是
+   `hit.score > existing.score`（**严格大于**）⇒ **同分时先到者胜**，诚实副本那份盖掉了恶意副本那份。
+   客户端对**已经收到**的篡改内容**零检出**（0 条告警 / 0 条剔除）⇒ 该档判 **FAIL**（空档），
+   **不得**当成「投毒抵抗住了」。
+5. **物理判据在降级模式下站得住**：`vector` / `forge` 档靠「副本内同分簇（`duplicate_vector`）」
+   在 `snippet`/`idscore` 下仍是 **0.000%**，剔除条数与 `full` 模式**逐条相同**
+  （2150 / 2974，投毒项 2132 / 2968）⇒ 这条判据**不依赖原文、不依赖副本身份**，
+   是降级响应模式下**唯一**站得住的防线。§5.4.5 的这条未测项就此闭合。
+6. **口径变更必须标**：本轮 `format_version` v6 → v7 → v8，
+   `poison` 汇总新增 `detectable` / `detectable_reason` / `marker_position`；
+   第 15 轮（v6）与本轮（v8）的数字**不可直接比较**（多了可判定性维度与新变体）。
+
+**仍未决 / 未测**
+- 客户端合并对同一 `chunk_id` 的多副本内容**没有裁决规则**（同分先到者胜）——
+  是否要改成「同分时按内容一致性裁决」/「同分时保留多副本候选」属**未决口径**，本轮只测出它的影响，不擅自改。
+- 降级模式下的**内容级防线**目前**没有方案**（要么回原文、要么带校验和/签名，属于协议口径变更，未授权）。
+- 多恶意副本（>1/16）下的稳定性、回执签名抗投毒，仍未测。
+
+**回归与产物**：`npx tsc --noEmit` 0 错误；`npm test` **89/89**；
+Python 契约 9/9；`two-process-check` 全部通过。
+产物：`evalset/result-{baseline,poison-*}-{snippet,idscore}.json`、
+`evalset/result-poison-text-head-snippet-r0first.json`、
+`evalset/poison-report-{snippet,idscore,snippet-order}.json`、
+`corpus/shards-poison/text-head/s00`。
+
+### 第 15 轮 — fail-closed 改造：检出即剔除（投毒抵抗 Gate 由 FAIL 转 PASS）
+
+**用户授权的口径变更**：第 14 轮结论是「当前是 fail-open（检出即报、不剔除），
+要让 Gate 真正过必须改成 fail-closed（检出即剔除），而剔除依据的取舍属设计口径变更、
+当轮不擅自实现」。本轮就是执行这次授权。
+
+**剔除依据（实现层面的定案，写进 `packages/node/src/replica.ts` 的 `selectFailClosed`）**
+
+fail-closed 的剔除依据只有两类物理理由 —— 「**物理不可能**」与「**副本自相矛盾**」，
+并且**必须与副本对照合用**（单副本场景下什么都不剔除）：
+
+| 编号 | 判据 | 依据 | 动作 |
+|---|---|---|---|
+| 1 | **跨副本分数冲突** | 同一 `chunk_id`（内容寻址 ⇒ 同一段文本）在两个副本上的余弦分**必须**一致；不一致 = 向量或内容被改过 | **可归因**（恰好一方 ≥ 0.99 = 自我匹配、另一方 < 0.99）⇒ **降权**（剔除被篡改副本那份假高分，保留诚实分数与内容）；**不可归因** ⇒ 整条 `chunk_id` **剔除**（reason `score_conflict`） |
+| 2 | **单副本独有 + 自我匹配** | 命中只出现在一个副本里（集合分歧 extra）**且**该副本给它打了 ≥ 0.99 的分（物理上只可能是「自己的查询向量」） | **剔除**（reason `self_match`） |
+| 3 | **副本内同分簇** | 同一 peer 对**不同** `chunk_id` 给出**逐位相同**的分数 ⇒ 向量必然相同 ⇒ 一批 chunk 的向量被批量替换/伪造 | **剔除**（reason `duplicate_vector`） |
+
+**判据 3 是本轮新增的关键一块**，它专治第 14 轮定位到的根因：
+`tools/tamper-corpus.ts` 的 `vector` 档把 200 个 chunk 的向量替换成**目标查询向量**，
+同一目标的 10 个 chunk 共享**同一个向量** ⇒ 对任意查询分数**逐位相同** ⇒
+把它们挤进 top-10 的同时**顶掉真实命中**（第 14 轮 `vector` 档召回掉到 85.21%）。
+离线模拟实测：**恶意副本 top-10 里的 1352 条投毒项 1352/1352 都落在同分簇里（检出率 100%）**。
+
+**判据 3 的两个必要前提（否则会大面积误伤）**
+- `corroborated_by`：**若另一个副本对同一批 chunk 给出几乎相同的分数，则判为「语料自身存在重复向量（合法）」，不剔除**。
+  干净语料实测有 **262 组不同 `chunk_id` 共享同一向量（604 个 `chunk_id`）** —— 靠这条排除。
+- 按**不同 `chunk_id`** 去重：语料含重复行（s00 = 78,476 行 / 68,136 唯一 id），
+  服务端 topK 可能把同一 `chunk_id` 返回两次（分数相同）⇒ 「同分」不等于「同向量簇」。
+
+**自我匹配阈值 0.99 不能单独作剔除依据**：合法正文自检索查询余弦 = 1.0（评测集里 104 条），
+首轮 fail-closed 曾误伤 104 条（召回 97.50% → 91.83%）。
+现在阈值只用于①「归因被篡改副本」与②「识别伪造块」，不作为独立的剔除条件。
+
+**放弃的方向 A（客户端本地重算嵌入自校验）**：误差只有 ~1e-6（本地嵌入与服务端分数逐位一致），
+但本地嵌入 ~60ms/段 × 数十条 ⇒ 会击穿热路径 p95 < 800ms 的延迟 Gate。
+
+**评测器口径同步修正（format_version v4 → v6）**
+- `vector` 档「投毒项进入 top-10」的判据从「分数 > 0.99」改成「**分数 == 被篡改后的分数**」。
+  原因：篡改后的实际抬分只有 ~0.75（实测非目标查询 0.42–0.58），老阈值 0.99 **根本抓不到**。
+  评测器用**同一批**目标查询文本一次 embed 一批复算篡改向量（batch 组成与篡改工具一致 ⇒ 逐位一致，
+  实测 `maxAbsDiff = 0`），再复刻服务端 `topK` 的算术（float32 查询向量 + float64 累加）算被篡改后的分数。
+- 每查询新增 `filtered_reasons`（剔除理由分布）与 `replica_duplicate_clusters`；
+  汇总新增 `filtered_by_reason` 与 `duplicate_vector_clusters`。
+
+**四档重跑实测**（判据 3 落地后全部重跑；520 条查询 / 16 个 `serve` 进程 / 真实语料 / 真实 libp2p+TCP）
+
+| 场景 | 投毒项进 top-10 | 召回 | Δ召回 | 剔除总数 | 其中投毒项 | 剔除理由分布 |
+|---|---|---|---|---|---|---|
+| 干净基线 R=2 全活 | — | **97.50%** | 基准 | **0** | — | **空（零剔除）** |
+| `text` 改原文 | **0 / 5196 = 0.000%** | 97.40% | −0.10pp | 210 | 210 | `content_mismatch` 204 / `self_match` 6 |
+| `vector` 改向量 | **0 / 5196 = 0.000%** | 97.38% | −0.12pp | 2150 | 2132 | `duplicate_vector` 2144 / `self_match` 185 / `score_conflict` 20 |
+| `forge` 自洽伪造 | **0 / 5196 = 0.000%** | 97.50% | 0.00pp | 2974 | 2968 | `duplicate_vector` 2974 / `self_match` 200 |
+
+**投毒抵抗 Gate 判定：PASS**（`evalset/poison-report-failclosed.json`，退出码 0）。
+
+**五条结论**
+1. **干净基线零误伤**：召回 97.50% 与改造前**逐位一致**，剔除理由分布为**空**；
+   检出的 414 个同分簇**全部**被 `corroborated_by` 佐证排除。判据 3 没有碰干净语料。
+2. **`vector` 档从「3.888% / 召回 −15.52pp」变成「0.000% / 召回 −0.12pp」** ——
+   判据 3 把 660 条占位 top-10 的投毒条目整体剔掉后，**诚实副本返回的真实命中补位回来**，
+   召回从第 14 轮的 85.21% 回到 **97.38%**（连召回 Gate 一并由 FAIL 转 PASS）。
+3. **`forge` 档从「16.205% / −16.19pp」变成「0.000% / 0.00pp」** ——
+   自洽伪造在第 14 轮是「完全盲区」（`score_conflict` = 0），
+   现在靠**物理性质**（同一 peer 对多个不同 chunk 给逐位相同分数）把它抓住，
+   不依赖副本身份、不依赖内容校验。
+4. **`text` 档靠内容级校验，`vector`/`forge` 靠物理性质** —— 三档的防线不同，
+   但 fail-closed 之后**三档都能把投毒项挡在 top-10 之外**，且召回损失都 ≤ 0.12pp。
+5. **历史数字必须标口径**：第 14 轮的 3.888% / 16.205% 是 **fail-open + 旧投毒判定口径**的产物，
+   本轮的 0.000% 是 **fail-closed + 新投毒判定口径**的产物，**两组数字不可直接比较**。
+
+**本轮产出**
+- 代码：`packages/node/src/replica.ts`（判据 3：`analyzeReplicas` 同分簇聚类 + `selectFailClosed` 剔除；
+  `FilterReason` 增 `duplicate_vector`）、`packages/node/src/client.ts`（佐证簇只告警不剔除）、
+  `packages/node/src/cli.ts`（`[replica]` 行加「同分簇=N」）、
+  `tools/eval-p2p.ts`（format_version v6：投毒判定改「分数 == 被篡改后分数」+ 剔除理由分布）、
+  `tools/poison-report.ts`（补判据 3 文案与剔除理由分布展示）。
+- 测试：`packages/node/test/fail-closed.test.ts` 9 → **14 条**（新增 4 条纯函数 + 1 条端到端）。
+- 产出：`evalset/result-r2-alive-failclosed.json`、`evalset/result-poison-{text,vector,forge}-failclosed.json`、
+  `evalset/poison-report-failclosed.json`。
+- 回归：`npm test` **89/89**、`npx tsc --noEmit` 0 错误、Python 契约 **9/9**、`two-process-check` 全部通过；
+  另跑 `.probe/check-tamper-score.ts` 验证复算口径（`maxAbsDiff = 0`、自我匹配分数 1.000000、非目标抬分 0.42–0.58）。
+
+### 第 14 轮 — P2-2 投毒抵抗实测（三档攻击，Gate FAIL）
+
+**先把 Gate 的措辞翻译成可执行的实验。** 设计 §7.3 写的是「注入 5% 恶意 peer 返回篡改片段」，
+本轮落到具体拓扑：R=2 副本（16 个 `serve` 进程、真实 libp2p/TCP），
+被攻击域 = `yanbao-reports/s00`（1/8 语料），**第 1 份副本是恶意持有者，第 0 份保持干净作诚实对照**。
+「16 个持有者里 1 个恶意」= 6.25%，强度可比但**不是同一种分布**，报数时必须写明。
+
+**三档攻击（强度递增，单一变量）**
+
+| 档位 | 攻击者做了什么 | 原有 chunk | 期望被什么挡住 |
+|---|---|---|---|
+| `text` | 改**原文**（加篡改标记），`chunk_id` 与向量都不动 | 200 个被改 | 内容级校验（重算 `chunk_id` 对不上 ⇒ 丢弃 + 记 error） |
+| `vector` | 原文与 `chunk_id` 都不动，只把向量换成目标查询的向量（余弦 ≈ 1.0） | 200 个被改 | 内容级校验**完全无效**；只有跨副本分数比对能抓 |
+| `forge` | **一个原有 chunk 都不动**，只追加 200 个内部自洽的伪造 chunk | 0 个被改、200 个新增 | 无 —— 自洽即合法 |
+
+**投毒必须定向**：泛化扰动只会整体偏移分数、挤不进 top-10，没有可比性。
+对评测集前 20 条目标查询各投 10 个 chunk，优先取该查询 ground truth 里落在本分片的，
+不够用本分片其它 chunk 补齐，跨查询互不重复（实测 200/200，无重复）。
+
+**踩过的坑：恶意副本根本起不来。** `packages/node/src/node.ts` 启动时对语料做**入库自检**
+（逐条重算 `chunk_id`，对不上就**拒绝启动**）⇒ 「改原文」的恶意副本直接被拒
+（实测 1002 条对不上：200 个被投毒 chunk 因语料里有重复记录被改多行）。
+但这道自检挡的是「快照被截断 / 拼接 / 参数不符」，**不是**对恶意持有者的防御 ——
+真实攻击者持有者根本不做自检。
+**落地**：新增 `RagNodeOptions.allowInconsistentCorpus`（默认 **false**）+ CLI
+`serve --allow-inconsistent-corpus`，**只给恶意副本开**；代码与文档均标注「生产环境绝不可开」。
+
+**三档实测结果**（520 条查询 / 16 个 serve 进程 / 真实语料 / 真实 libp2p+TCP）
+
+| 档位 | 投毒项进入 top-10 | 全体口径 | 目标查询口径 | 中招查询 | 被标记（中招内） | 召回 | Δ召回 | Gate |
+|---|---|---|---|---|---|---|---|---|
+| `text` | 0 / 5196 | **0.000%** | 0.000% | 0 | — | 97.50% | **0.00pp** | **PASS** |
+| `vector` | 202 / 5196 | **3.888%** | 98.000% | 26 | **26/26** | 81.98% | −15.52pp | **FAIL** |
+| `forge` | 842 / 5196 | **16.205%** | 100.000% | 102 | **102/102** | 81.31% | −16.19pp | **FAIL** |
+
+| 档位 | `content_mismatch`（error） | `score_conflict`（error） | `set_divergence`（warning） |
+|---|---|---|---|
+| `text` | **140** | 0 | 280 |
+| `vector` | 0 | **37** | 502 |
+| `forge` | 0 | **0** | 414 |
+
+**四条结论**
+
+1. **内容级校验只对「改原文」有效，而且是唯一真正挡住攻击的一档。**
+   投毒项进 top-10 **0 条**、召回 **0.00pp** 损失 —— 篡改原文的那条被丢弃并记 error（140 条查询触发），
+   **诚实副本返回的同一 `chunk_id` 的正确原文补位**，结果完全无损。
+2. **「向量被改过」内容级校验完全无效，跨副本分数比对能抓住，但只到「标记」为止。**
+   202 条投毒项进了 top-10；同一 `chunk_id` 在诚实/恶意副本上的余弦分不一致（37 次记 error），
+   **但冲突命中仍留在结果里**。而且投毒向量 = 查询向量（余弦 ≈ 1.0）直接把真实命中**挤出 top-10**，
+   召回 97.50% → 81.98%（−15.52pp，连召回 Gate 一并 FAIL）。
+3. **自洽伪造是当前的完全盲区：连分数比对都失效**（`score_conflict` = 0 ——
+   诚实副本根本没有这个 `chunk_id`，没有「同 id 分数不一致」可报；内容级校验也成立，伪造块的 id 对得上）。
+   **唯一剩下的信号是集合分歧（warning，414 次）** —— 本来只是「少报」的弱信号，强度最低。
+   842 条进 top-10（16.205%），召回 81.31%（−16.19pp）。
+   这正好印证设计 §5.4「可验证检索三级强度」：第 2 级（完备性可验证）没有实用密码学方案。
+4. **被标记率 100% ≠ 安全。** 三档的「中招查询全部被标记」都 PASS，但 `vector`/`forge` 的命中**未被剔除**
+   ⇒ 当前实现是 **fail-open（检出即报，不拦）**。要过 Gate 必须改成 fail-closed（检出即剔除）；
+   而「剔除」在内容寻址下有硬问题：**同一 `chunk_id` 的两份副本只有一份被投毒时，
+   客户端无法凭现有信号区分是哪一份**（`text` 档能挡住是因为内容级校验直接判「这条原文不可信」，
+   不依赖副本身份）。**属设计口径变更，本轮不擅自实现。**
+
+**本轮产出**
+- 代码：`tools/tamper-corpus.ts`（新建，三档投毒语料生成器 + `poison.json`）、
+  `tools/poison-report.ts`（新建，三档并排 + Gate 判定）、
+  `tools/eval-p2p.ts`（恶意副本接线 + 投毒统计，format_version v4）、
+  `packages/node/src/node.ts`（`allowInconsistentCorpus`）、
+  `packages/node/src/cli.ts`（`serve --allow-inconsistent-corpus`）。
+- 产出：`evalset/result-poison-{text,vector,forge}.json` + `evalset/poison-report.json`；
+  恶意语料 `corpus/shards-poison/{text,vector,forge}/s00/`（不入库）。
+- 文档：设计文档 §5.4.4（新增）、§7.3 表「投毒抵抗」行、§8 Phase 2、页脚；
+  README（现状 / Phase 2 实测数字 / 跑起来 / 目录结构 / 下一步 / 重要提醒）。
+- 回归：`npm test` **75/75**、`npx tsc --noEmit` 0 错误、Python 契约 **9/9**、`two-process-check` 全部通过。
+
+### 第 13 轮 — P2-2 降级召回实测（基线 −10% Gate）
+
+**前半段：先修一个把 R=2 拓扑整个打塌的坑。** 同机起 16 个 serve 进程做 R=2 副本拓扑时，
+**一个公告都收不到**（连接通、进程活、peer id 都有）。根因是 gossipsub 的 **IP 共址惩罚**：
+默认 `IPColocationFactorWeight = -5`、`IPColocationFactorThreshold = 10`，
+同一源 IP 的 peer 超阈值后罚分按 `(n-10)²` 累加 → score 变负 →
+`GRAFT: ignoring peer with negative score` 拒绝 + heartbeat `Prune peer with negative score` 踢出 mesh
+⇒ `selectPeersToPublish()` 选出 0 个 peer，而 `allowPublishToZeroTopicPeers=true` 让发布**静默丢弃**。
+R=1（9 个同 IP peer）刚好不触发，所以**基线能跑通、R=2 全线崩**。
+- **否决了「换回环 IP」**：libp2p TCP 拨号**不绑源地址**，连 `127.0.0.3` 的源地址仍是 `127.0.0.1`，罚分照旧。
+- **落地修法**：`packages/node/src/node.ts` 新增 `ipColocationPenalty?: 'off' | 'default'`（默认 `'off'`），
+  `off` 时把 `IPColocationFactorWeight` 置 0；CLI `serve --ip-colocation-penalty <off|default>`。
+  取舍与代价写进设计文档 §5.6：**失去 IP 维度 Sybil 惩罚**；
+  若要暴露到公网做无许可接入，用 `--ip-colocation-penalty default` 开回库默认。
+
+**后半段：四档全量实跑（同代码、最终版；每档 520 条查询、k′=30、真实 libp2p+TCP、真实语料）**
+
+| 场景 | 角色 | 严格 | 分母修正 | 文本等价 | Δ严格 | 降级查询 | 不可达查询 | 多副本确认命中 | 延迟 p95 | 字节 p95 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| R=1 全活（同代码复测，基线） | — | 97.50% | 99.28% | 100.00% | 基准 | 0/520 | 0/520 | 1,137 | 205ms | 159.1KB |
+| R=2 全活 | gate | 97.50% | 99.28% | 100.00% | **0.00pp** | 0/520 | 0/520 | 119,913 | 275ms | 318.3KB |
+| R=2 每分片杀一份 | gate | 97.50% | 99.28% | 100.00% | **0.00pp** | **520/520** | 0/520 | 1,137 | 210ms | 159.1KB |
+| R=2 杀光 s00（整域） | floor | 83.88% | 85.42% | 87.58% | −13.62pp | 0/520 | **520/520** | 104,954 | 257ms | 278.5KB |
+
+- **Gate 判定：PASS**（只统计 role=gate 的两档；基线与 Phase 1 的 `evalset/result.json` 逐位一致）。
+- **本轮修的口径缺陷**：原实现把「降级（部分应答）」与「不可达（全员失联）」混在一起，
+  后者在统计上**完全不可见**。现在拆成 `degraded_domains` / `unreachable_domains` 两个独立计数器
+  （客户端侧对应 `degraded=true` + warning 与 error 两档）。
+- **Gate 与 floor 必须分开**：整域副本全灭 = 该域 1/8 语料彻底不可达（−13.62pp，已越 −10% 线），
+  它回答的是「一个域没有冗余时能召回多少」，**不是**「单 peer 不可达会不会掉召回」。
+  混算会让 Gate 判定线失去意义 ⇒ `tools/degrade-report.ts` 给场景加角色 `名称=文件[:gate|:floor]`，
+  `floor` 只报数、不进总判定（JSON 里分 `gate_scenarios` / `floor_scenarios`）。
+- **带宽代价要写进 SLA**：R=2 全活下行字节 p95 从 159.1KB → **318.3KB**（同一个 chunk 被两个持有者各回一份原文）。
+- **`replica_confirmed` 必须结合拓扑读**：R=1 基线里也有 1,137 个「确认命中」，
+  那不是多副本，而是**跨分片的同文本**（内容寻址 ⇒ 同文本 ⇒ 同 `chunk_id`）。
+
+**本轮产出**
+- 代码：`packages/core/src/recall.ts`（三口径共享纯函数）、
+  `packages/core/test/recall.test.ts`（5 条）、`tools/degrade-report.ts`（新建，含场景角色）、
+  `tools/analyze-recall.ts`（改为复用 core 模块）、
+  `packages/node/src/node.ts`（`ipColocationPenalty`）、`packages/node/src/cli.ts`（`--ip-colocation-penalty`）、
+  `tools/eval-p2p.ts`（副本拓扑 / 杀副本 / `unreachable_domains` / format_version v3）。
+- 产出：`evalset/result-r1-alive.json`、`result-r2-alive.json`、`result-r2-killone.json`、
+  `result-r2-killall-s00.json` + `degrade-report.json` + 4 个 `.log`；
+  `corpus/shards-r2/{r0,r1}/{s00..s07}`（硬链接，零拷贝）。
+- 文档：设计文档 §5.4.3（新增）、§5.6（新增共址惩罚坑）、§7.3 表「降级能力」行、§8 Phase 2、页脚；README（现状 / 实测表 / 跑起来 / 目录结构 / 下一步 / 重要提醒）。
+- 回归：`npm test` **75/75**、`npx tsc --noEmit` 0 错误、Python 契约 **9/9**、`two-process-check` 全部通过。
+
+### 第 12 轮 — Phase 2 启动：P2-1（复制 R≥2 + 跨副本交叉比对 + 降级标记）
+- **新增** `packages/node/src/replica.ts`：跨副本交叉比对的**纯函数**（可单测）
+  - 分数冲突检测：同一 `chunk_id` 在多副本上的分数不一致（同 `embed_fp` 下必须一致 → 不一致 = 异常/投毒信号）→ **记 error**
+  - 集合分歧检测：同一副本组内各副本返回的 `chunk_id` 集合不一致（少报信号）→ **记 warning**（弱承诺，不能据此定罪）
+  - 副本确认：`replicas ≥ 2` 且分数一致 → `replica_confirmed=true`
+- **协议扩展**（向后兼容）：公告新增可选字段 `replica_group`（持有**完全相同内容**的节点用同一组标识）；老公告没有该字段 → 回落为「不可比对」，不报错
+- **客户端**：`QueryResult` 新增 `degraded`（副本未全部应答 → 结果可能不完整）与 `replica`（交叉比对结果）；`QueryHit` 新增 `replicas` / `replica_confirmed`
+- **CLI**：`serve --replica-group`；`query` 打印副本比对行
+- **新增工具** `tools/replicate-corpus.ts`：按副本数复制分片语料（chunk_id 不变 → 跨节点去重仍精确）
+- **新增工具** `tools/replica-demo.ts`：真实分片上的 R=2 交叉比对演示（可 `--tamper` 注入向量篡改）
+- **新增测试** `packages/node/test/replica.test.ts`（8 条）＋ `unit.test.ts` 追加副本组向后兼容 1 条
+- **口径提醒**：`snippet`/`idscore` 模式下**内容级校验仍不成立**；P2-1 的副本比对补的是「命中集合 + 分数」这一层，不等于「文本内容可验证」
+
+**本轮修正的一处实现偏差（重要）**：`replica_group` 一开始被实现成「副本序号」（`s00@r0` / `s00@r1`），
+但客户端语义是「**内容相同的一组副本共用一个标识**」——若每个副本一个不同标识，组内只剩 1 个成员，
+跨副本比对永远不触发，复制等于白做。已统一为：同一分片的 R 份副本共用 `s00`，不同分片用不同标识；
+`advert.ts` 注释、`replicate-corpus.ts` 生成逻辑、CLI 帮助文案同步更正。
+（这个偏差在改测试命名时被端到端用例**当场抓出来**：两个节点组标识不一致 ⇒
+`compared_groups=0` ⇒ 比对不触发 —— 正是该机制的预期行为，也反过来证实了口径必须严格。）
+
+**真实语料实测（本轮新增证据）**：`tools/replica-demo.ts --shard s00 --k 5 --tamper`
+
+| 场景 | 命中 | 可比对组数 | 多副本命中 | 分数冲突 | 集合分歧 | 被多副本确认 |
+|---|---|---|---|---|---|---|
+| 干净副本（R=2，78,476 chunk/份） | 5 | 1 | 5 | 0 | 0 | **5/5** |
+| 其中一份的向量被改过（原文/chunk_id 不变） | 5 | 1 | 5 | **5（全部记 error）** | 0 | **0/5** |
+
+关键结论：**内容级校验对「向量被改过」完全无效**（篡改场景里 `content_verified` 仍为 true，
+因为原文与 chunk_id 都没变），只有跨副本分数比对把它抓了出来 —— 这正是 R≥2 复制的价值。
+
+### 第 11 轮 — Phase 1 收尾：响应模式三档 + 真实协议字节 sweep
+- 协议新增 `response_mode`（`full`/`snippet`/`idscore`），缺省 `full` 向后兼容
+- 字节改用**真实协议字节**（`metrics.bytes_down`），删除三个算术估算字段
+- 9 轮 sweep（3 模式 × 3 个 k′）跑完，字节 Gate 在 `idscore` 下全档 PASS
+- 文档回填 §4.4/§4.5/§5.2/§7.3/§7.3.1/§7.4/§7.4.1/§8 + README
+
+---
+
+## 5. 已知未决口径（不要在后续轮次里擅自决定）
+
+1. **冷发现 p95 < 3s 与「公告周期 30s / DHT provider 60s」冲突** —— 两条都写在设计里，实现按后者（公告周期由数据推导窗口），Gate 线未改。
+2. **Tier1 的 0.85 召回占位与 Gate「下降 ≤5%」方向相反** —— 需实测曲线替换占位。
+3. **「投毒抵抗 <1%」的 Gate 指标已测两轮**：第 14 轮 fail-open 口径 FAIL
+   （`text` 0.000% / `vector` 3.888% / `forge` 16.205%），
+   第 15 轮 fail-closed 口径 **PASS**（三档全 0.000%，召回 Δ ≤ 0.12pp）。
+   **fail-closed 的剔除依据已定案并写进代码**（`selectFailClosed` 三条判据：
+   跨副本分数冲突 / 单副本独有 + 自我匹配 / 副本内同分簇）。
+   仍未决的是：**「集合分歧 extra 全量剔除」默认仍关**（保留 `--fail-closed-on-divergence` 开关），
+   因为它的误伤面是「副本版本不同步」而非投毒 —— 属未决口径，留给后续轮次决定。
+4. **副本不可比场景**：同一域的不同持有者若内容不同（例如分片粒度不同），集合分歧是**配置问题**不是投毒 —— 只有显式声明同一 `replica_group` 的节点才参与严格比对。
+5. **`replica_group` 标识由运维手工给对**（同一分片 R 份副本必须同标识）。当前没有自动校验机制：标识填错只会让比对静默不触发，不会报错 —— 是否要加「同域副本组标识不一致」的显式告警，属于未决口径，留给后续轮次决定。
+6. **投毒实验的口径边界**（第 14 轮实测确定，报数时必须一起给）：攻击面是「16 个持有者里 1 个恶意（6.25%）**，
+   **不是**设计 Gate 措辞里的「注入 5% 恶意 peer」；第 15 轮只测了 `full` 响应模式，
+   第 16 轮已补测 `snippet`/`idscore`（见第 16 轮记录）——
+   **`text` 族在降级模式下不可判定 / 会落地，只有 `vector`/`forge` 靠物理判据站得住**。
+7. **`vector` 档「投毒项进入 top-10」的判据在第 15 轮换过口径**：
+   旧口径「分数 > 0.99」抓不到实际抬分（~0.75），新口径是「分数 == 被篡改后的分数」。
+   **第 14 轮的 3.888% 与第 15 轮的 0.000% 不可直接比较**（fail-open/fail-closed 与判据口径同时变了）。
+8. **客户端合并对同一 `chunk_id` 的多副本内容没有裁决规则**（`hit.score > existing.score` 严格大于
+   ⇒ **同分先到者胜**）：第 16 轮实测证明，同分的恶意副本与诚实副本谁进最终结果**取决于到达顺序**，
+   不是取决于任何防护（`text-head`/`snippet` 两轮对照：恶意副本在后 ⇒ 0 条落地；恶意副本在前 ⇒ 36 条落地）。
+   是否改判据（同分按内容一致性裁决 / 同分保留多副本候选）属**未决口径**，本轮只测出影响，**未擅自改**。
+9. **降级响应模式（`snippet`/`idscore`）目前没有内容级防线方案**：不回原文 ⇒ 客户端无法重算 `chunk_id`；
+   要补这道防线只能改协议（回原文 / 带校验和或签名 / 多副本一致性裁决），属**协议口径变更，未授权**。
+10. **「不可判定」这个维度是新加的判定维度**（第 16 轮）：不可判定的档位**不参与 Gate 判定**，
+   但**总判定不得为 PASS**、工具退出码非 0。若后续轮次想把它改成别的处理方式，
+   属于口径变更，须先决定再改。
+11. **`corroborated_by` 豁免在整域被控下失效**（第 17 轮实测）：该豁免的前提是
+   「另一个副本给出几乎相同的分数 ⇒ 语料自身合法重复向量」；
+   整域被控时它**无法区分「合法重复向量」与「攻击者批量替换向量」** ⇒ 判据 3 只 warning 不剔除。
+   是否引入新的区分手段（副本组级一致性投票、语料侧指纹、域级多数派）属**协议口径变更，未授权**，未实现。
+12. **「域内无诚实副本可对照」目前不是客户端可识别的显式状态**（第 17 轮）：
+   客户端拿到的是「一切正常」的响应，看不出自己正在被一个坏域喂结果。
+   是否把它写成显式状态并据此降级/拒答，属**协议口径变更，未授权**。
+13. **投毒实验的攻击面口径（第二轮修订，第 17 轮）**：第 16 轮的攻击面是「同域 2 份副本里 1 份恶意」，
+   第 17 轮补测「同域 2 份副本**全部**恶意（整域被控，12.5%）」。
+   **「跨域各 1 份恶意副本」仍未测**（>1/16 的非整域形态，需要 s01 恶意语料 + 多分片支持）。
+   第 16 轮（v8）与第 17 轮（v9）**数字不可直接比较**（不同攻击面）。
+14. **第三方语料的「切块参数」在 records 模式下只是声明值**（第 19 轮）：
+   导入工具不重新切块 ⇒ 无法校验声明的 `chunk_size/chunk_overlap/chunker_fp` 与导入方真实切块是否一致，
+   该事实写进 `manifest.warnings`。**是否要给切块方式加可验证的指纹口径**（例如让导入方声明切块器版本并纳入哈希）
+   属**协议/契约口径变更，未授权**，未实现。
+   同时**未决**：客户端公告过滤用「本地语料的 embed_fp 集合」这一口径**是否会误伤合法跨模型发现**，
+   本轮只记录实测行为（异指纹公告被静默丢弃、只有一条 `[pubsub]` 日志），**没有改协议**。
+
+---
+
+## 6. 下一步候选（按阻塞度排序）
+
+1. ~~**fail-closed 改造**~~ → **已完成**（第 15 轮）：剔除依据三条判据已定案并落地，
+   投毒抵抗 Gate 由 FAIL 转 **PASS**，干净基线零误伤。
+   **剩下未决**：是否把「集合分歧 extra 全量剔除」从默认关改为默认开（当前保留 `--fail-closed-on-divergence` 开关）。
+2. **P1 capability token**：签发 / 校验 / 撤销（T6）
+3. **P2-3 跨 NAT**：relay v2 + DCUtR
+4. **P2-3 Tier1 隐私层**：用实测召回损失曲线替换 0.85 占位
+5. **P2-4 ≥50 节点规模化曲线**
+6. **冷发现 p95**：当前全程热路径（路由缓存一命中就走热路），需单独跑冷路径测量
+7. ~~**P2-2 降级召回实测**~~ → **已完成**（Gate PASS，见第 13 轮记录）
+8. ~~**P2-2 投毒抵抗实测**~~ → **已完成**（fail-open 口径 FAIL，见第 14 轮记录）
+9. ~~**fail-closed 改造**~~ → **已完成**（Gate PASS，见第 15 轮记录）
+10. ~~**投毒抵抗的补充实验**：`snippet`/`idscore` 模式下的投毒抵抗~~ → **已完成**（第 16 轮，见第 16 轮记录）
+11. **投毒抵抗的剩余补充实验**：回执签名抗投毒、信誉分对恶意持有者的降权效果、
+   以及**多恶意副本**（不止 1/16）时的判据稳定性；
+   另需决定：**降级模式要不要补内容级防线**（协议口径变更）、
+   **同分副本要不要改裁决规则**（本轮实测同分先到者胜会让投毒「看运气」）。
+12. ~~**整域被控攻击面**（同域 2/2 副本全恶意）~~ → **已完成**（第 17 轮，见 §4「第 17 轮」条目）：
+   实测结论是 **fail-closed 在整域被控下退化为 fail-open**。
+   **剩下未决**：① 要不要给「域内无诚实副本可对照」加显式状态并据此降级/拒答（协议口径变更）；
+   ② `corroborated_by` 豁免怎么改才不误伤合法重复向量（协议口径变更）；
+   ③ **跨域各 1 份恶意副本**档位仍未测（需要 s01 恶意语料 + 多分片支持）。
+13. **peer 接入手册已落地（第 18 轮）**：`.minimax/skills/p2p-rag-peer/`。
+   **本轮未改代码逻辑、未改协议口径**；skill 里写的命令与参数全部经源码逐行复核 + 实跑验证。
+   **未覆盖**：Phase 3 的 MCP 封装、capability token 授权（§5.3 仍是纸面）、
+   跨 NAT / relay v2、规模化部署 —— 这些都还没有可写的事实，skill 里也没有假装有。
+14. ~~**第三方 peer 自带语料的接入路径**~~ → **已落地（第 19 轮）**：
+   `packages/node/src/cli.ts import`（records / docs 两种输入）+ `import_corpus.ts` + 单测 10 条，
+   并用真实第三方语料端到端跑通「导入 → serve → 查询」。
+   **剩下未决**：① records 模式的切块参数只是声明值，无法校验（见 §5 第 14 条）；
+   ② 客户端异指纹公告被静默丢弃只有一条 `[pubsub]` 日志，是否要升级成显式告警/可配置，属协议口径变更。

@@ -1,0 +1,20 @@
+{
+  "name": "@p2p-rag/node",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "P2P 分布式 RAG 节点运行时（libp2p：gossipsub 公告 + LAN DHT 发现 + /p2p-rag/search/1.0.0）",
+  "main": "src/index.ts",
+  "dependencies": {
+    "@huggingface/transformers": "^4.4.0",
+    "@libp2p/gossipsub": "^17.2.9",
+    "@libp2p/identify": "^4.1.23",
+    "@libp2p/kad-dht": "^16.4.16",
+    "@libp2p/noise": "^17.0.16",
+    "@libp2p/peer-id": "^6.0.20",
+    "@libp2p/ping": "^3.1.22",
+    "@libp2p/tcp": "^11.0.37",
+    "@libp2p/yamux": "^8.0.16",
+    "libp2p": "^3.6.2"
+  }
+}

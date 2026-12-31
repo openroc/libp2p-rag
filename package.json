@@ -1,0 +1,28 @@
+{
+  "name": "p2p-rag",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "P2P 分布式 RAG —— 路线 A：TypeScript 节点 + yanbao-mcp 作为语料工厂与中心化基线",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "node --test \"packages/*/test/*.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test",
+    "test:core": "node --test \"packages/core/test/*.test.ts\"",
+    "test:node": "node --test \"packages/node/test/*.test.ts\"",
+    "test:py": "python tools/py-contract/test_contract.py",
+    "test:diff": "python tools/py-contract/diff_live.py",
+    "fixtures": "python tools/py-contract/make_fixtures.py",
+    "cli": "node packages/core/src/cli.ts"
+  },
+  "engines": {
+    "node": ">=22.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}

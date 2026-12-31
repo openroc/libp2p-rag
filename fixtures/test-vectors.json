@@ -1,0 +1,297 @@
+{
+  "format": "p2p-rag-contract-vectors",
+  "format_version": 1,
+  "chunk_size": 512,
+  "chunk_overlap": 64,
+  "default_embed": {
+    "name": "yanbao-baseline",
+    "model": "BAAI/bge-small-zh-v1.5",
+    "version": "v1.5",
+    "quant": "fp32",
+    "dim": 512,
+    "norm": "l2"
+  },
+  "cases": [
+    {
+      "kind": "embed_fp",
+      "name": "yanbao-baseline",
+      "input": {
+        "model": "BAAI/bge-small-zh-v1.5",
+        "version": "v1.5",
+        "quant": "fp32",
+        "dim": 512,
+        "norm": "l2"
+      },
+      "expected_embed_fp": "7185f2b7763eacd3"
+    },
+    {
+      "kind": "embed_fp",
+      "name": "bge-m3-design-example",
+      "input": {
+        "model": "BAAI/bge-m3",
+        "version": "1.2.0",
+        "quant": "fp16",
+        "dim": 1024,
+        "norm": "l2"
+      },
+      "expected_embed_fp": "b075720a843d9ab3"
+    },
+    {
+      "kind": "chunker_fp",
+      "name": "chunker-512-64",
+      "input": {
+        "chunk_size": 512,
+        "chunk_overlap": 64
+      },
+      "expected_chunker_fp": "2516221db794a5d9"
+    },
+    {
+      "kind": "chunker_fp",
+      "name": "chunker-256-32",
+      "input": {
+        "chunk_size": 256,
+        "chunk_overlap": 32
+      },
+      "expected_chunker_fp": "425f2bafb32cc247"
+    },
+    {
+      "kind": "chunk_id",
+      "name": "plain-ascii",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": "Revenue grew 12% YoY to RMB 3.4bn; gross margin expanded 180bps.",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "Revenue grew 12% YoY to RMB 3.4bn; gross margin expanded 180bps.",
+      "expected_chunk_id": "c7d4b6bab1e7f8bffa84cfa2c60ed11eb"
+    },
+    {
+      "kind": "chunk_id",
+      "name": "cjk-mixed",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": "公司发布2026年半年报，营收同比增长12.3%，归母净利润为3.42亿元。\n产能方面，光伏硅片产能提升至8GW，订单能见度延伸至2027年上半年。",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "公司发布2026年半年报,营收同比增长12.3%,归母净利润为3.42亿元。 产能方面,光伏硅片产能提升至8GW,订单能见度延伸至2027年上半年。",
+      "expected_chunk_id": "ca8613eca1a7fd867dc3d56129c823a5a"
+    },
+    {
+      "kind": "chunk_id",
+      "name": "nfkc-fullwidth",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": "ＮＥＴ　ＲＥＶＥＮＵＥ：１２３．４５亿元（同比＋６．７％）　ＰＥ＝２５．３倍",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "NET REVENUE:123.45亿元(同比+6.7%) PE=25.3倍",
+      "expected_chunk_id": "c1d2b8b291e0fdef01b977ac2f397fc9b"
+    },
+    {
+      "kind": "chunk_id",
+      "name": "ligature-and-circle",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": "ﬁrst coöperate ① ② ③ Ⅳ ⅔",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "first coöperate 1 2 3 IV 2⁄3",
+      "expected_chunk_id": "c8d2b20a423c5b23c7fd7e0148b12f116"
+    },
+    {
+      "kind": "chunk_id",
+      "name": "zero-width",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": "产​能利‍率﻿与订‌单量",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "产能利率与订单量",
+      "expected_chunk_id": "cc2ecea8203a1b8ef40118b2e086f9134"
+    },
+    {
+      "kind": "chunk_id",
+      "name": "nbsp-and-various-spaces",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": "价格 区间　稳定　库存 周转",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "价格 区间 稳定 库存 周转",
+      "expected_chunk_id": "c0a9631ca5f76fd3e2fdba81b1b917d05"
+    },
+    {
+      "kind": "chunk_id",
+      "name": "astral-emoji",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": "出货指引：📈 12GW；风险提示：⚠️ 单一客户依赖",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "出货指引:📈 12GW;风险提示:⚠️ 单一客户依赖",
+      "expected_chunk_id": "c717d3bad06d3685d6776470520cd2240"
+    },
+    {
+      "kind": "chunk_id",
+      "name": "same-id-after-normalize",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": "产能扩张",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "产能扩张",
+      "expected_chunk_id": "cf82ca125be06e781439f37a41cb4b4e7",
+      "equivalent_variants": [
+        {
+          "text": "产能扩张",
+          "expected_chunk_id": "cf82ca125be06e781439f37a41cb4b4e7"
+        },
+        {
+          "text": "  产能扩张  ",
+          "expected_chunk_id": "cf82ca125be06e781439f37a41cb4b4e7"
+        },
+        {
+          "text": "产​能扩张",
+          "expected_chunk_id": "cf82ca125be06e781439f37a41cb4b4e7"
+        },
+        {
+          "text": "产能﻿扩张",
+          "expected_chunk_id": "cf82ca125be06e781439f37a41cb4b4e7"
+        }
+      ]
+    },
+    {
+      "kind": "chunk_id",
+      "name": "internal-whitespace-differs",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": "产能扩张",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "产能扩张",
+      "expected_chunk_id": "cf82ca125be06e781439f37a41cb4b4e7",
+      "different_variants": [
+        {
+          "text": "产能　扩张",
+          "expected_chunk_id": "c3c4e87b73ec72d82ef3526d413ce93dc"
+        },
+        {
+          "text": "产能 扩张",
+          "expected_chunk_id": "c3c4e87b73ec72d82ef3526d413ce93dc"
+        }
+      ]
+    },
+    {
+      "kind": "chunk_id",
+      "name": "nfd-vs-nfc",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": "café",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "café",
+      "expected_chunk_id": "c71bcd1bed5a971458750e9959a099eee",
+      "equivalent_variants": [
+        {
+          "text": "café",
+          "expected_chunk_id": "c71bcd1bed5a971458750e9959a099eee"
+        },
+        {
+          "text": "café",
+          "expected_chunk_id": "c71bcd1bed5a971458750e9959a099eee"
+        },
+        {
+          "text": "  café  ",
+          "expected_chunk_id": "c71bcd1bed5a971458750e9959a099eee"
+        }
+      ],
+      "different_variants": [
+        {
+          "text": "CAFÉ",
+          "expected_chunk_id": "c7fabff77cd927ad966bf71a1e04914d4"
+        },
+        {
+          "text": "CAFÉ",
+          "expected_chunk_id": "c7fabff77cd927ad966bf71a1e04914d4"
+        }
+      ]
+    },
+    {
+      "kind": "chunk_id",
+      "name": "compatibility-symbols",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": "𝔘𝔫𝔦𝔠𝔬𝔡𝔢 ㍿ Ⅻ ㉑ ｱｲｳ",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "Unicode 株式会社 XII 21 アイウ",
+      "expected_chunk_id": "c64157ad3c3ebf93c6c05e46ebc1862f3"
+    },
+    {
+      "kind": "chunk_id",
+      "name": "angstrom-and-at",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": "Å 温度 ∠ 角度 Ⓐ ⓐ ＠邮箱",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "Å 温度 ∠ 角度 A a @邮箱",
+      "expected_chunk_id": "c0a2c6c2a5286b65696a0aa1eb0748830"
+    },
+    {
+      "kind": "chunk_id",
+      "name": "line-and-paragraph-separator",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": "营收 增长 回落",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "营收 增长 回落",
+      "expected_chunk_id": "ceb7e14a3327d3b55e93440cfb6285d6a"
+    },
+    {
+      "kind": "chunk_id",
+      "name": "rtl-and-arabic",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": "Revenue עברית ١٢٣ ٣٫٤",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "Revenue עברית ١٢٣ ٣٫٤",
+      "expected_chunk_id": "c0590dac6d20eb10b5b2c4a6b667a62bd"
+    },
+    {
+      "kind": "chunk_id",
+      "name": "only-zero-width",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": "​‌‍﻿",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "",
+      "expected_chunk_id": "c054895bc71f08ec0d899c481d529b51f"
+    },
+    {
+      "kind": "chunk_id",
+      "name": "only-whitespace",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": " 　   \t\n",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "",
+      "expected_chunk_id": "c054895bc71f08ec0d899c481d529b51f"
+    },
+    {
+      "kind": "chunk_id",
+      "name": "soft-hyphen-preserved",
+      "input": {
+        "domain": "yanbao-reports",
+        "text": "co­operate",
+        "embed_fp": "7185f2b7763eacd3"
+      },
+      "expected_normalized": "co­operate",
+      "expected_chunk_id": "cb86f29281e8763d706dfe24afc6856af"
+    }
+  ]
+}

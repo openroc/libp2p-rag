@@ -1,0 +1,15 @@
+node_modules/
+.venv/
+corpus/
+.probe/
+*.log
+__pycache__/
+
+# ONNX 模型权重（94.8 MB），不入库；用 tools/fetch-model 之类的脚本按需下载
+models/
+
+# Phase 1 评测产出（评测集与结果由语料派生，不入库）
+evalset/
+
+# 端到端演示运行产物（由语料派生，不入库）
+.demo-run/

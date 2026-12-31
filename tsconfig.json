@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    /* Node 24 直接执行 .ts（原生类型剥离），因此：
+       - module/moduleResolution 用 nodenext，与 Node 的 ESM 解析一致
+       - allowImportingTsExtensions：源码按 Node 要求显式写 .ts 扩展名
+       - erasableSyntaxOnly：禁止 enum / 参数属性 / namespace 等 Node 剥离不了的语法，
+         保证「tsc 通过」= 「Node 真的能跑」 */
+    "target": "es2023",
+    "lib": ["es2023"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": ["node"],
+
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "packages/*/src/**/*.ts",
+    "packages/*/test/**/*.ts",
+    "tools/**/*.ts"
+  ]
+}
