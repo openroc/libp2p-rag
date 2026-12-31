@@ -14,6 +14,8 @@
  *   - `query --topic-wait` 是发现总预算（默认 3000ms）。
  *   实际等待窗口 = max(--settle, 公告平面上观察到的最大公告周期)，
  *   超出预算时会**显式告警**（可能漏掉尚未公告的持有者），不静默当「找齐了」。
+ *   - `query --hot-cache-ttl` 是热路径缓存 TTL（默认 5000ms）；
+ *   传 0 即「每次都重新发现」= 冷启动口径，用于实测冷发现 p95。
  */
 
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -22,7 +24,7 @@ import { join } from 'node:path';
 
 import { loadCorpus } from '../../core/src/index.ts';
 import type { Corpus } from '../../core/src/index.ts';
-import { queryDomain } from './client.ts';
+import { DEFAULT_HOT_CACHE_TTL_MS, queryDomain } from './client.ts';
 import { topicQueryVector, writeCorpus } from './corpus_gen.ts';
 import { Embedder } from './embed.ts';
 import {
@@ -365,6 +367,9 @@ async function cmdQuery(args: Args): Promise<void> {
     failClosed,
     selfMatchThreshold,
     failClosedOnDivergence,
+    // 热路径缓存 TTL：>0 复用域 → peer 地址缓存（默认 5000ms）；
+    // 传 0 即退化为「每次都重新发现」= 冷启动口径（用于测冷发现 p95）。
+    hotCacheTtlMs: num(args, 'hot-cache-ttl', DEFAULT_HOT_CACHE_TTL_MS),
     metrics,
   });
   console.log(`[query] domain=${domain} domain_h=${domainHash(domain)} response_mode=${responseMode}`);
