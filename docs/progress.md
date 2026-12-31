@@ -3,7 +3,12 @@
 > **本文件是开发进度跟踪表，每完成一轮工作就更新一次。**
 > 口径基准：`docs/p2p-rag-design.md`（方案设计）与其 §8 分阶段路线。
 > 实测数字一律来自本机真实运行（真实 libp2p/TCP、真实语料），**不接受估算模型输出冒充实测**。
-> 最后更新：2026-12-31（第 21 轮 —— **peer 侧接入手册搬进项目内可读位置**：
+> 最后更新：2026-12-31（第 22 轮 —— **README 改英文 + 保留中文版**：
+> `README.md` 改为英文版，中文版另存为 `README.zh-CN.md`（两份内容一致，仅语言不同）；
+> 英文版顶部加语言切换链接，文档索引表新增「语言」列；`docs/` 下其余文档保持中文不译；
+> **无代码逻辑改动、无协议口径变更、无实测数字变更**）
+>
+> 上一轮（第 21 轮 —— **peer 侧接入手册搬进项目内可读位置**：
 > 整包复制 `.minimax/skills/p2p-rag-peer/` → `docs/skill/p2p-rag-peer/`（原件保留，模型侧仍自动发现；
 > 副本可独立运行，已实跑验证）；**无代码逻辑改动、无协议口径变更**）
 >
@@ -111,6 +116,7 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 | **第三方 peer 自带语料接入（通用导入路径）** | ✅ 完成 | `packages/node/src/import_corpus.ts` + `packages/node/src/cli.ts import` + `packages/node/test/import_corpus.test.ts`（10 条）+ `.minimax/skills/p2p-rag-peer/SKILL.md` §9 | records（自带向量/自家模型）与 docs（原始文档 + 本地模型）两种输入；`chunk_id`/`embed_fp`/`chunker_fp` 一律重算推导，写盘后按服务端路径自检；**不改协议、不改既有核心口径** |
 | **README 重构 + 文档分层** | ✅ 完成 | `README.md`（1002 行 → 245 行，只讲功能与用法）+ `docs/results.md` / `docs/caveats.md` / `docs/experiments.md`（新建）| 进展与实测数字、实验评测流程、口径陷阱三类内容全部移出 README；**无代码逻辑改动、无协议口径变更、无实测数字变更** |
 | **peer 侧接入手册的项目内副本** | ✅ 完成 | `docs/skill/p2p-rag-peer/`（SKILL.md + references/protocol.md + references/troubleshooting.md + scripts/embed-query.ts），原件 `.minimax/skills/p2p-rag-peer/` 保留 | 手册在仓库里可直接读可评审，副本脚本**独立可跑**（实跑验证）；原件与副本**须同步维护** |
+| **README 双语化（英文主文件 + 中文保留）** | ✅ 完成 | `README.md`（英文版）+ `README.zh-CN.md`（中文版，内容一致） | README 改为英文以对外可读；中文版另存保留不丢失；文档索引表标注各文档语言；**无代码逻辑改动、无协议口径变更、无实测数字变更** |
 
 ---
 
@@ -151,6 +157,37 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 ---
 
 ## 4. 轮次记录
+
+### 第 22 轮 — README 改英文 + 保留中文版
+
+**要回答的问题**：用户要求「把 readme 改成英文，并且保留中文版本」。
+
+**方案**：`README.md` 改为英文版（主文件，面向对外读者）；中文版**另存**为 `README.zh-CN.md`
+（内容与英文版一致，仅语言不同）。两份**同源维护**：英文版顶部给出语言切换链接，
+中文版顶部给出反向链接。
+
+**本轮产出**
+
+| 文件 | 状态 | 作用 |
+|---|---|---|
+| `README.md` | 覆盖重写为英文（265 行） | 能做什么 / 快速开始 / 命令行参考 / 嵌入口径 / 目录结构 / 文档索引 / 开发 / 已知边界；顶部加语言切换行；文档索引表新增「语言」列 |
+| `README.zh-CN.md` | 新建（252 行，中文版完整副本） | 原中文 README 原文保留；顶部加「中文 / English」切换行；文档索引表上方标注「下表文档均为中文」 |
+| `docs/experiments.md` | 更新（第 4 行） | 注明 README 有英文/中文两份且内容一致 |
+| `docs/progress.md` | 更新 | 本条目 + 头部「最后更新」+ §1 阶段表新增一行 |
+
+**翻译纪律**
+
+- **标识符逐字保留**：`chunk_id` / `embed_fp` / `chunker_fp` / `PROTOCOL_ID` / 错误码 /
+  CLI 参数名 / 默认值（30000ms、1500ms、3000ms、512、2000、99/99 等）一律不改写；
+- **实测数字逐字搬运**，未重跑评测、未改任何口径；
+- **硬口径原文保留**：「不允许 `hits=[]` 且 `errors=[]` 的静默空结果」、「看不见 ≠ 没有」；
+- **占位符告警保留**：`<A>` / `<peerId>` 不可照抄的提醒照原意译出；
+- `docs/` 下其余文档（results / caveats / experiments / progress / design / contracts / skill 手册）
+  **保持中文不译**，仅在 README 索引表里用「语言」列标明。
+
+**回归**：无代码逻辑改动；`npx tsc --noEmit` 0 错误；`npm test` 99/99。
+
+---
 
 ### 第 21 轮 — peer 侧接入手册搬进项目内可读位置
 
