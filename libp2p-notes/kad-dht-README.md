@@ -1,3 +1,11 @@
+<!--
+上游拷贝声明（NOTICE）：
+本文件是 libp2p/js-libp2p `packages/kad-dht/README.md` 的**参考拷贝**，
+上游许可为 MIT OR Apache-2.0（见本文件末尾的 # License 段），版权归 libp2p 贡献者所有。
+本仓库代码**不引用**本文件，仅作实现参考；改动请回上游提交。
+来源：https://github.com/libp2p/js-libp2p/tree/master/packages/kad-dht
+-->
+
 # @libp2p/kad-dht
 
 [![libp2p.io](https://img.shields.io/badge/project-libp2p-yellow.svg?style=flat-square)](http://libp2p.io/)

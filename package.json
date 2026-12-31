@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "P2P 分布式 RAG —— 路线 A：TypeScript 节点 + yanbao-mcp 作为语料工厂与中心化基线",
+  "license": "MIT",
   "workspaces": [
     "packages/*"
   ],

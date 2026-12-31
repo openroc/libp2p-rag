@@ -1,3 +1,11 @@
+<!--
+上游拷贝声明（NOTICE）：
+本文件是 libp2p/specs `pubsub/gossipsub/gossipsub-v1.1.md` 的**参考拷贝**，
+上游许可为 MIT OR Apache-2.0，版权归 libp2p 贡献者所有。
+本仓库代码**不引用**本文件，仅作协议参考；改动请回上游提交。
+来源：https://github.com/libp2p/specs/blob/master/pubsub/gossipsub/gossipsub-v1.1.md
+-->
+
 # gossipsub v1.1: Security extensions to improve on attack resilience and bootstrapping
 
 | Lifecycle Stage | Maturity                  | Status | Latest Revision |

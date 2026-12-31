@@ -3,7 +3,12 @@
 > **本文件是开发进度跟踪表，每完成一轮工作就更新一次。**
 > 口径基准：`docs/p2p-rag-design.md`（方案设计）与其 §8 分阶段路线。
 > 实测数字一律来自本机真实运行（真实 libp2p/TCP、真实语料），**不接受估算模型输出冒充实测**。
-> 最后更新：2026-12-31（第 22 轮 —— **README 改英文 + 保留中文版**：
+> 最后更新：2026-12-31（第 23 轮 —— **发布为 GitHub 公开库**：
+> 新增 `LICENSE`（MIT）与 `NOTICE.md`（第三方出处声明），`libp2p-notes/` 三个上游拷贝文件补许可头；
+> 公开前完成敏感信息审计（无密钥、无真实语料、无大文件入库）；仓库推送至 `openroc/libp2p-rag`（public）；
+> **无代码逻辑改动、无协议口径变更、无实测数字变更**）
+>
+> 上一轮（第 22 轮 —— **README 改英文 + 保留中文版**：
 > `README.md` 改为英文版，中文版另存为 `README.zh-CN.md`（两份内容一致，仅语言不同）；
 > 英文版顶部加语言切换链接，文档索引表新增「语言」列；`docs/` 下其余文档保持中文不译；
 > **无代码逻辑改动、无协议口径变更、无实测数字变更**）
@@ -117,6 +122,7 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 | **README 重构 + 文档分层** | ✅ 完成 | `README.md`（1002 行 → 245 行，只讲功能与用法）+ `docs/results.md` / `docs/caveats.md` / `docs/experiments.md`（新建）| 进展与实测数字、实验评测流程、口径陷阱三类内容全部移出 README；**无代码逻辑改动、无协议口径变更、无实测数字变更** |
 | **peer 侧接入手册的项目内副本** | ✅ 完成 | `docs/skill/p2p-rag-peer/`（SKILL.md + references/protocol.md + references/troubleshooting.md + scripts/embed-query.ts），原件 `.minimax/skills/p2p-rag-peer/` 保留 | 手册在仓库里可直接读可评审，副本脚本**独立可跑**（实跑验证）；原件与副本**须同步维护** |
 | **README 双语化（英文主文件 + 中文保留）** | ✅ 完成 | `README.md`（英文版）+ `README.zh-CN.md`（中文版，内容一致） | README 改为英文以对外可读；中文版另存保留不丢失；文档索引表标注各文档语言；**无代码逻辑改动、无协议口径变更、无实测数字变更** |
+| **发布为 GitHub 公开库** | ✅ 完成 | `LICENSE`（MIT）+ `NOTICE.md` + `libp2p-notes/` 三个文件补许可头；远端 `openroc/libp2p-rag`（public） | 补齐许可证与第三方出处；公开前完成敏感信息/大文件/真实语料审计；**无代码逻辑改动、无协议口径变更** |
 
 ---
 
@@ -157,6 +163,48 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 ---
 
 ## 4. 轮次记录
+
+### 第 23 轮 — 发布为 GitHub 公开库
+
+**要回答的问题**：用户要求「发布到 github 上，作为公开库」。
+
+**公开前三项决定（用户拍板）**
+
+| 项 | 决定 |
+|---|---|
+| 仓库名 | `libp2p-rag`（`openroc` 账号下该名未被占用） |
+| 许可证 | **MIT**（此前仓库无 LICENSE，等于「保留所有权利」） |
+| `libp2p-notes/` | **保留并补许可声明**（不删除） |
+
+**公开前敏感信息审计（实测，非估计）**
+
+| 审计项 | 方法 | 结果 |
+|---|---|---|
+| 密钥 / token | 全仓正则扫描 `sk-` / `ghp_` / `github_pat_` / `api_key` / `password` / `token=` | **0 命中** |
+| 真实研报语料 | 检查 `fixtures/chunk-{parity,fuzz}.json` 样本文本 | 全部是**固定 seed 的合成文本**（公司营收/产能等模板句），**不含真实研报原文** |
+| 大文件入库 | `git ls-files` 逐文件体积 + 顶层目录统计 | 已跟踪最大文件 `docs/p2p-rag-design.md` 117 KB；**`.git` 仅 0.7 MB** |
+| 语料与模型 | `corpus/`（含 592,354 chunk 真实语料）与 `models/`（94.8 MB ONNX） | 已在 `.gitignore` 中，**未入库** |
+| 提交历史 | `git rev-list --objects --all` | 无历史遗留大文件 |
+
+**本轮产出**
+
+| 文件 | 状态 | 作用 |
+|---|---|---|
+| `LICENSE` | 新建 | MIT 全文，Copyright (c) 2026 openroc |
+| `NOTICE.md` | 新建 | 第三方出处声明：`libp2p-notes/` 三个文件的上游来源与 MIT OR Apache-2.0 归属；运行时依赖许可一览（libp2p / @huggingface/transformers / typescript）；模型权重不入库说明 |
+| `libp2p-notes/gossipsub-v1.1.md` | 更新 | 顶部加 HTML 注释形态的上游拷贝声明（含来源 URL） |
+| `libp2p-notes/gossipsub-index.ts` | 更新 | 顶部加 JSDoc 形态的上游拷贝声明（不改动原有 `@packageDocumentation` 块内容） |
+| `libp2p-notes/kad-dht-README.md` | 更新 | 顶部加 HTML 注释形态的上游拷贝声明 |
+| `package.json` | 更新 | 新增 `"license": "MIT"` |
+| `README.md` / `README.zh-CN.md` | 更新 | 各加一节 **License / 许可证**；目录结构块补 `libp2p-notes/`、`LICENSE / NOTICE.md` 两行 |
+| `docs/progress.md` | 更新 | 本条目 + 头部「最后更新」+ §1 阶段表新增一行 |
+
+**口径纪律**：本轮**未改任何代码逻辑、未改任何协议口径、未动任何实测数字**；
+三个 `libp2p-notes/` 文件只加头部声明，**正文逐字未动**（`kad-dht-README.md` 原本就带上游 `# License` 段，保留）。
+
+**回归**：`npx tsc --noEmit` 0 错误；`npm test` 99/99。
+
+---
 
 ### 第 22 轮 — README 改英文 + 保留中文版
 

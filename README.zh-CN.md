@@ -203,6 +203,8 @@ fixtures/                      双侧共享的测试向量（test-vectors / chun
 .minimax/skills/p2p-rag-peer/  **peer 侧接入手册原件**（SKILL.md + protocol.md + troubleshooting.md；模型侧自动加载）
 docs/skill/p2p-rag-peer/       同一份手册的**仓库内副本**（与原件同步维护）
 docs/                          设计、进度、实测、评测手册（见下）
+libp2p-notes/                  上游 libp2p 文件的参考拷贝（见 NOTICE.md）
+LICENSE / NOTICE.md            MIT 许可证 / 第三方出处声明
 ```
 
 ---
@@ -250,3 +252,13 @@ Node 类型剥离跑不了的语法，保证「tsc 通过」= 「Node 真能跑�
   已超出 Tier0 舒适区；全量规模落地依赖 Tier1（IVF-PQ），目前建议先用 `--limit` 做子集验证。
 - **安全边界**：投毒抵抗在 `full` 响应模式下成立；`snippet`/`idscore` 下原文不出域，
   内容级校验整条缺席，**「看不见」≠「没有」**。详见 `docs/caveats.md`。
+
+---
+
+## 许可证
+
+**MIT** —— 见 [`LICENSE`](LICENSE)。
+
+`libp2p-notes/` 下是**上游 libp2p 文件的拷贝**（gossipsub 规范、gossipsub 源码、kad-dht README），
+它们**保留各自上游的许可**（MIT OR Apache-2.0），本仓库代码**不引用**它们，
+出处见 [`NOTICE.md`](NOTICE.md)。

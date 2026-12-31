@@ -212,6 +212,8 @@ fixtures/                      Test vectors shared by both sides (test-vectors /
 .minimax/skills/p2p-rag-peer/  **Original peer-side manual** (SKILL.md + protocol.md + troubleshooting.md; auto-loaded by the model side)
 docs/skill/p2p-rag-peer/       **In-repo copy** of the same manual (maintained in sync with the original)
 docs/                          Design, progress, measurements, evaluation manual (see below)
+libp2p-notes/                  Reference copies of upstream libp2p files (see NOTICE.md)
+LICENSE / NOTICE.md            MIT license / third-party attribution
 ```
 
 ---
@@ -263,3 +265,13 @@ cannot run are banned, guaranteeing that "tsc passes" = "Node can actually run i
 - **Security boundary**: poisoning resistance holds in the `full` response mode; under `snippet`/`idscore` the text
   never leaves the domain, so the whole content-level verification is absent — **"not visible" ≠ "does not exist"**.
   See `docs/caveats.md`.
+
+---
+
+## License
+
+**MIT** — see [`LICENSE`](LICENSE).
+
+`libp2p-notes/` contains **copies of upstream libp2p files** (gossipsub spec, gossipsub source, kad-dht README).
+They keep their own upstream licenses (MIT OR Apache-2.0), are referenced nowhere in this repository's code,
+and are attributed in [`NOTICE.md`](NOTICE.md).
