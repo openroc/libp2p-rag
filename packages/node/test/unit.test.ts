@@ -157,8 +157,11 @@ test('公告周期：写进公告、能被解析；缺失或非法时回落到�
   assert.equal(advert.announce_interval_ms, 2_500);
   assert.equal(parseAdvert(encodeMessage(advert)).announce_interval_ms, 2_500);
 
-  // 没给 → 回落默认 30s（不能是 undefined，否则窗口会算成 NaN）
-  assert.equal(buildAdvert(base).announce_interval_ms, 30_000);
+  // 没给 → 回落**节点自身默认** 1s（第 26.5 轮由 30s 下调；不能是 undefined，
+  // 否则窗口会算成 NaN）
+  assert.equal(buildAdvert(base).announce_interval_ms, 1_000);
+  // 老公告（缺字段）→ 回落**协议兜底值** 30s：兜底值决定客户端等待窗口，
+  // 对老/异常公告必须保守取大 ⇒ 刻意不跟随节点默认 1s
   const legacy = parseAdvert(
     encodeMessage({ ...advert, announce_interval_ms: undefined }),
   );

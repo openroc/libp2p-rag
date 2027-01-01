@@ -34,7 +34,7 @@ import type { Libp2p } from 'libp2p';
 
 import { chunkId } from '../../core/src/contract.ts';
 import type { Corpus } from '../../core/src/index.ts';
-import { buildAdvert, checkAdvert, parseAdvert } from './advert.ts';
+import { buildAdvert, checkAdvert, parseAdvert, DEFAULT_NODE_ANNOUNCE_INTERVAL_MS } from './advert.ts';
 import type { Advert } from './advert.ts';
 import { merkleRoot } from './merkle.ts';
 import { createResilienceState } from './resilience.ts';
@@ -104,7 +104,7 @@ export interface RagNodeOptions {
   listen?: string[];
   /** 引导节点 multiaddr */
   bootstrap?: string[];
-  /** 公告重发间隔（毫秒），默认 30s */
+  /** 公告重发间隔（毫秒），默认 1s（第 26.5 轮由 30s 下调） */
   announceIntervalMs?: number;
   /** DHT provider 记录重发间隔（毫秒），默认 60s */
   provideIntervalMs?: number;
@@ -288,7 +288,7 @@ export class RagNode {
     this.libp2p = libp2p;
     this.dht = dht;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? 8_000;
-    this.announceIntervalMs = opts.announceIntervalMs ?? 30_000;
+    this.announceIntervalMs = opts.announceIntervalMs ?? DEFAULT_NODE_ANNOUNCE_INTERVAL_MS;
     this.provideIntervalMs = opts.provideIntervalMs ?? 60_000;
     this.replicaGroup = opts.replicaGroup ?? '';
     this.fault = opts.faultInjection ?? null;

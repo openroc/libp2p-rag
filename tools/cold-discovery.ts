@@ -5,8 +5,9 @@
  *   设计 §7.3 的 Gate「端到端延迟：热 p95 < 800ms、**冷 p95 < 3s**」里，
  *   「冷」一直没有实测数字 —— 历次评测全程走热路径（路由缓存一命中就复用）。
  *   而实现里发现窗口是**由公告周期推导**的（`max(settle, 观察到的公告周期)`），
- *   默认公告周期 30s、默认发现预算 3s ⇒ 冷发现天然被预算截断，
+ *   公告周期 30s 时、默认发现预算 3s ⇒ 冷发现天然被预算截断，
  *   这就是 `docs/progress.md` §5 第 1 条记的设计矛盾。
+ *   第 26.5 轮把节点默认公告周期降到 1s ⇒ 冷 Gate 转 PASS（实测见 progress.md）。
  *
  * 本工具测的**两个口径**（都要报，不能只报好看的那个）：
  *   - `cold-start`：每个 trial **新建一个客户端节点**（全新 peer id、空路由表、
@@ -27,6 +28,10 @@
  * 用法：
  *   node tools/cold-discovery.ts --announce-interval 30000 --topic-wait 3000 \
  *     --trials 5 --out evalset/cold-discovery-default.json
+ *
+ *   # 不传 --announce-interval，让 serve 继承代码默认值（第 26.5 轮口径）
+ *   node tools/cold-discovery.ts --announce-mode code-default --topic-wait 3000 \
+ *     --trials 5 --out evalset/cold-code-default.json
  */
 
 import { spawn } from 'node:child_process';
@@ -46,6 +51,16 @@ interface Args {
   shardsDir: string;
   maxShards: number;
   announceIntervalMs: number;
+  /**
+   * 公告周期口径（第 26.5 轮新增）：
+   *   - `explicit`：显式把 `--announce-interval` 传给 serve 子进程；
+   *   - `code-default`：**不传** `--announce-interval`，让 serve 继承**代码默认值**。
+   *
+   * 为什么必须有 code-default：改代码默认值这件事本身要能被复测证明，
+   * 而本工具默认会显式传参 ⇒ 只跑 explicit 只能证明「显式 1s 能过」，
+   * 证明不了「代码默认值改了之后能过」（第 29 轮踩过同义反复的坑）。
+   */
+  announceMode: 'explicit' | 'code-default';
   settleMs: number;
   topicWaitMs: number;
   timeoutMs: number;
@@ -62,6 +77,7 @@ function parseArgs(argv: string[]): Args {
     shardsDir: 'corpus/shards',
     maxShards: 1,
     announceIntervalMs: 30_000,
+    announceMode: 'explicit',
     settleMs: 1_500,
     topicWaitMs: 3_000,
     timeoutMs: 8_000,
@@ -82,6 +98,13 @@ function parseArgs(argv: string[]): Args {
     if (a === '--shards-dir') args.shardsDir = next();
     else if (a === '--max-shards') args.maxShards = Number(next());
     else if (a === '--announce-interval') args.announceIntervalMs = Number(next());
+    else if (a === '--announce-mode') {
+      const v = next();
+      if (v !== 'explicit' && v !== 'code-default') {
+        throw new Error(`--announce-mode 只能是 explicit / code-default，收到 ${v}`);
+      }
+      args.announceMode = v;
+    }
     else if (a === '--settle') args.settleMs = Number(next());
     else if (a === '--topic-wait') args.topicWaitMs = Number(next());
     else if (a === '--timeout-ms') args.timeoutMs = Number(next());
@@ -183,7 +206,11 @@ async function waitFor<T>(
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
-  const scenario = args.scenario || `announce${args.announceIntervalMs}_wait${args.topicWaitMs}`;
+  const scenario =
+    args.scenario ||
+    (args.announceMode === 'code-default'
+      ? `code-default_wait${args.topicWaitMs}`
+      : `announce${args.announceIntervalMs}_wait${args.topicWaitMs}`);
 
   // ---------- 找分片 ----------
   const shards: { name: string; domain: string; dir: string; manifest: CorpusManifest }[] = [];
@@ -201,7 +228,10 @@ async function main(): Promise<void> {
   const target = shards[0]!;
   console.log(
     `[cold] 目标域=${target.domain}（分片 ${target.name}），` +
-      `公告周期=${args.announceIntervalMs}ms 发现预算=${args.topicWaitMs}ms 静默下限=${args.settleMs}ms`,
+      (args.announceMode === 'code-default'
+        ? '公告周期=**代码默认**（不传 --announce-interval）'
+        : `公告周期=${args.announceIntervalMs}ms（显式传参）`) +
+      ` 发现预算=${args.topicWaitMs}ms 静默下限=${args.settleMs}ms`,
   );
 
   // ---------- 起 serve 进程 ----------
@@ -225,8 +255,11 @@ async function main(): Promise<void> {
           `${shard.domain}=${shard.dir}`,
           '--port',
           String(port),
-          '--announce-interval',
-          String(args.announceIntervalMs),
+          // code-default 口径：**不传** --announce-interval，
+          // 让 serve 继承代码默认值（证明「默认值改了」这件事本身）
+          ...(args.announceMode === 'explicit'
+            ? ['--announce-interval', String(args.announceIntervalMs)]
+            : []),
           ...(procs.length > 0 && procs[0]
             ? ['--bootstrap', addr(args.basePort, procs[0]!.peerId)]
             : []),
@@ -382,7 +415,8 @@ async function main(): Promise<void> {
       format_version: 1,
       format_version_note:
         'v1 = 冷发现 p95 实测：cold-start（全新客户端节点）与 no-cache（缓存 TTL=0）两个口径，' +
-        '每 trial 都报 settled / route_peers / dht_peers / candidates / observed_announce_interval_ms',
+        '每 trial 都报 settled / route_peers / dht_peers / candidates / observed_announce_interval_ms；' +
+        '第 26.5 轮在 config 里追加 announce_mode（explicit / code-default）字段，format_version 不变',
       generated_at: new Date().toISOString(),
       scenario,
       config: {
@@ -390,7 +424,13 @@ async function main(): Promise<void> {
         shard: target.name,
         embed_fp: embedFp,
         dim,
-        announce_interval_ms: args.announceIntervalMs,
+        announce_interval_ms: args.announceMode === 'explicit' ? args.announceIntervalMs : null,
+        announce_mode: args.announceMode,
+        announce_mode_note:
+          args.announceMode === 'code-default'
+            ? '不传 --announce-interval：serve 继承**代码默认值**（本轮由 30s 改为 1s）；' +
+              '每个 trial 的 observed_announce_interval_ms 是实际生效值'
+            : '显式传 --announce-interval',
         settle_ms: args.settleMs,
         topic_wait_ms: args.topicWaitMs,
         timeout_ms: args.timeoutMs,

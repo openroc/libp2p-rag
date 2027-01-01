@@ -14,8 +14,26 @@
 
 import { decodeMessage } from './protocol.ts';
 
-/** 默认公告周期（毫秒）：与节点默认 announceIntervalMs 一致 */
-export const DEFAULT_ANNOUNCE_INTERVAL_MS = 30_000;
+/**
+ * 节点**自身**的默认公告周期（毫秒）—— 第 26.5 轮由 30s 降到 1s。
+ *
+ * 为什么降到 1s：冷发现耗时 ≈ 2 × 公告周期（第 26 轮实测机理），
+ * 30s 周期在 3s 发现预算下必然超时（冷 Gate FAIL）；1s 周期实测 1960ms PASS。
+ * 代价是公告频率 ×30（量化见 docs/progress.md 第 26.5 轮块）。
+ */
+export const DEFAULT_NODE_ANNOUNCE_INTERVAL_MS = 1_000;
+
+/**
+ * 公告字段的**协议层兜底值**（毫秒）：老公告没有 `announce_interval_ms`，
+ * 或该字段非法（0 / 负数 / 非整数）时回落用。
+ *
+ * 这里**刻意保持 30s 不变**（不跟随节点默认值 1s）：
+ * 兜底值决定客户端「等多久才算等齐持有者」的等待窗口，
+ * 对老/异常公告必须**保守取大**，否则窗口算小 → 早退 → 漏持有者。
+ * 节点自己发出的公告一律带**显式**周期（见 buildAdvert 的入参），
+ * 所以本兜底值只影响「缺字段 / 非法值」这两种情况。
+ */
+export const LEGACY_ANNOUNCE_INTERVAL_FALLBACK_MS = 30_000;
 
 export interface Advert {
   v: 1;
@@ -95,7 +113,7 @@ export function buildAdvert(input: AdvertInput): Advert {
     epoch: input.epoch,
     capabilities: input.capabilities ?? ['search'],
     peer_id: input.peerId,
-    announce_interval_ms: input.announceIntervalMs ?? DEFAULT_ANNOUNCE_INTERVAL_MS,
+    announce_interval_ms: input.announceIntervalMs ?? DEFAULT_NODE_ANNOUNCE_INTERVAL_MS,
     replica_group: input.replicaGroup ?? '',
   };
 }
@@ -122,14 +140,16 @@ export function parseAdvert(bytes: Uint8Array): Advert {
   if (typeof raw.epoch !== 'number' || !Number.isInteger(raw.epoch) || raw.epoch < 0) {
     throw new Error('advert 的 epoch 非法');
   }
-  // 公告周期：老版本公告没有这个字段 → 回落到默认值（不能是 undefined，
+  // 公告周期：老版本公告没有这个字段 → 回落到**协议兜底值**（不能是 undefined，
   // 否则客户端据此推导等待窗口时会算出 NaN，静默退化成「等 0 毫秒」）。
+  // 注意：兜底值保持 30s（保守），**不**跟随节点自身默认 1s ——
+  // 等待窗口算小会导致早退漏持有者。
   const announceIntervalMs =
     typeof raw.announce_interval_ms === 'number' &&
     Number.isInteger(raw.announce_interval_ms) &&
     raw.announce_interval_ms > 0
       ? raw.announce_interval_ms
-      : DEFAULT_ANNOUNCE_INTERVAL_MS;
+      : LEGACY_ANNOUNCE_INTERVAL_FALLBACK_MS;
   // 副本组（Phase 2）：老公告没有这个字段 → 回落为 ''（未知，不参与集合比对）。
   // 字段存在但类型不对 → 视为非法公告，显式拒收（不能默默当成「未声明」）。
   let replicaGroup = '';

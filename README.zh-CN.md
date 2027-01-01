@@ -171,7 +171,7 @@ node packages/node/src/cli.ts serve --corpus acme-rag-v1=corpus/acme-rag-v1 --po
 
 | 参数 | 属于 | 默认 | 含义 |
 |---|---|---|---|
-| `serve --announce-interval` | 节点侧 | 30000ms | 本节点的公告周期，写进公告 `announce_interval_ms`，客户端据此推导等待窗口 |
+| `serve --announce-interval` | 节点侧 | 1000ms | 本节点的公告周期，写进公告 `announce_interval_ms`，客户端据此推导等待窗口。第 26.5 轮由 30000ms 下调为 1000ms，使冷发现落在 3s 发现预算内（冷 p95 3044ms → 2387ms） |
 | `query --settle` | 客户端侧 | 1500ms | 路由表静默窗口**下限**（不是最终值） |
 | `query --topic-wait` | 客户端侧 | 3000ms | 发现总预算（超时上限） |
 | `query --response-mode` | 客户端侧 | `full` | `full` / `snippet` / `idscore`；非法值**显式报错退出**，不静默回落 |

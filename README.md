@@ -175,7 +175,7 @@ local corpus with a different fingerprint**. See SKILL.md **§9** for the comple
 
 | Parameter | Side | Default | Meaning |
 |---|---|---|---|
-| `serve --announce-interval` | node | 30000 ms | This node's announcement period, written into the advertisement as `announce_interval_ms`; the client derives its wait window from it |
+| `serve --announce-interval` | node | 1000 ms | This node's announcement period, written into the advertisement as `announce_interval_ms`; the client derives its wait window from it. Default lowered from 30000 ms in round 26.5 so that cold discovery fits the 3 s discovery budget (cold p95 3044 ms → 2387 ms) |
 | `query --settle` | client | 1500 ms | **Lower bound** of the routing-table quiet window (not the final value) |
 | `query --topic-wait` | client | 3000 ms | Total discovery budget (upper bound for the timeout) |
 | `query --response-mode` | client | `full` | `full` / `snippet` / `idscore`; an illegal value **errors out explicitly** and never falls back silently |

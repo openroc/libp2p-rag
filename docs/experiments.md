@@ -180,6 +180,16 @@ node tools/cold-discovery.ts --announce-interval 30000 --topic-wait 3000 --settl
 node tools/cold-discovery.ts --announce-interval 30000 --topic-wait 40000 --settle 1500 \
   --trials 5 --scenarios both --scenario announce30s-wait40s \
   --out evalset/cold-announce30s-wait40s.json
+
+# ④ 第 26.5 轮：默认公告周期改成 1s 之后的**同代码对照**
+#    基线 = 显式传 30s（旧默认口径）；新口径 = **不传** --announce-interval，继承代码默认值
+node tools/cold-discovery.ts --announce-mode explicit --announce-interval 30000 --topic-wait 3000 \
+  --settle 1500 --trials 5 --scenarios both --scenario r26-5-baseline-announce30s \
+  --out evalset/cold-r26-5-baseline-announce30s.json
+
+node tools/cold-discovery.ts --announce-mode code-default --topic-wait 3000 --settle 1500 \
+  --trials 5 --scenarios both --scenario r26-5-code-default \
+  --out evalset/cold-r26-5-code-default.json
 ```
 
 **两个口径**（都要报，不能只报好看的那个）：
@@ -200,6 +210,20 @@ node tools/cold-discovery.ts --announce-interval 30000 --topic-wait 40000 --sett
 **2026-12-31 实测结论**：默认配置（公告 30s / 预算 3s）**5/5 零候选硬失败**，发现 p95 **3059ms**
 ⇒ Gate「冷 p95 < 3s」**FAIL**；公告周期 1s 时 p95 **1960ms PASS**。
 机理：**冷发现 ≈ 2 × 公告周期**（等首个公告 + 等静默窗口）。详见设计文档 §7.3.2。
+
+**2027-01-02（第 26.5 轮）更新**：默认公告周期已改为 **1s**（写进代码），冷 Gate **转 PASS** ——
+同代码对照（每组 5 trial，预算 3s）：
+基线（`--announce-mode explicit --announce-interval 30000`）冷启动 p50 3019 / p95 **3044**ms、settled **0/5**、5/5 零候选硬失败 ⇒ **FAIL**；
+新口径（`--announce-mode code-default`，不传参继承代码默认，observed 5/5 = 1000）p50 1824 / p95 **2387**ms、settled **5/5**、5/5 应答 ⇒ **PASS**。
+
+> **别踩这个坑（与第 29 轮 `--resilience off` 同源）**：改**代码默认值**这件事本身要被复测证明，
+> 就必须有一条**不传参**的口径。只跑 `--announce-interval 1000` 只能证明「显式 1s 能过」，
+> 证明不了「代码默认值改了之后能过」⇒ 因此才有 `--announce-mode code-default`。
+> 两次运行必须**同一份代码**、**串行**。
+
+**代价实测（公告频率 ×30 的量化）**：观察者节点 65s 窗口统计 ——
+30s 周期 **1.8 条/分钟、740 B/分钟/节点**；1s 周期 **59.1 条/分钟、23,627 B/分钟/节点**（单条 ~400B）
+⇒ 条数 **32.8×**、字节 **31.9×**，折合 **≈1.0GB/月/节点**（不含 gossipsub 信封与 mesh 转发放大）。
 
 CLI 侧对应开关：`query --hot-cache-ttl 0`（默认 5000ms，传 0 即冷口径）。
 
@@ -306,6 +330,29 @@ node tools/eval-p2p.ts --shards-dir corpus/shards --evalset evalset/evalset.json
 > **别踩这个坑**：想拿「旧口径基线」却**不传开关**，等于用**新**默认值跑了一遍 ⇒ 对照变成同义反复。
 > 基线必须**显式钉死**关闭值，两次运行**用同一份新代码**，只差这五个开关。
 > 两次运行要**串行**（并行会因 CPU 竞争污染 p95）。开关口径会写进结果文件的 `config.resilience`。
+
+### 6.2 冷发现公告周期口径对照（`--announce-mode explicit|code-default`，第 26.5 轮新增）
+
+与 6.1 同一个坑的另一个版本：第 26.5 轮把**默认公告周期**从 30s 改成 1s（写进代码），
+「改默认值这件事本身」必须能被复测证明 ⇒ 需要一条**不传 `--announce-interval`** 的口径：
+
+```bash
+# ① 基线（显式传 30s = 旧默认口径）
+node tools/cold-discovery.ts --announce-mode explicit --announce-interval 30000 \
+  --topic-wait 3000 --settle 1500 --trials 5 --scenarios both \
+  --out evalset/cold-r26-5-baseline-announce30s.json
+
+# ② 新口径（**不传** --announce-interval ⇒ serve 继承代码默认值）
+node tools/cold-discovery.ts --announce-mode code-default \
+  --topic-wait 3000 --settle 1500 --trials 5 --scenarios both \
+  --out evalset/cold-r26-5-code-default.json
+```
+
+> 只跑 `--announce-interval 1000` 只能证明「显式 1s 能过」，
+> 证明不了「**代码默认值**改了之后能过」⇒ 必须有 `code-default` 口径。
+> 口径写进结果文件的 `config.announce_mode` / `config.announce_interval_ms`
+> （`code-default` 时后者为 `null`），每个 trial 的 `observed_announce_interval_ms` 是实际生效值。
+> 两次运行**同一份代码**、**串行**。
 
 ---
 

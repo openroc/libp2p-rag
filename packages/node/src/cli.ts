@@ -9,7 +9,7 @@
  *   demo        本机双节点闭环演示（一条命令跑通全流程）
  *
  * 发现时序口径：
- *   - `serve --announce-interval` 是节点的公告周期（默认 30000ms）；
+ *   - `serve --announce-interval` 是节点的公告周期（默认 1000ms，第 26.5 轮由 30000ms 下调）；
  *   - `query --settle` 是路由表静默窗口下限（默认 1500ms）；
  *   - `query --topic-wait` 是发现总预算（默认 3000ms）。
  *   实际等待窗口 = max(--settle, 公告平面上观察到的最大公告周期)，
@@ -48,6 +48,7 @@ import { createClientMetrics, formatMetrics, summarizeMetrics } from './metrics.
 import { RagNode } from './node.ts';
 import { DEFAULT_RESPONSE_MODE, RESPONSE_MODES, domainHash } from './protocol.ts';
 import type { ResponseModeValue } from './protocol.ts';
+import { DEFAULT_NODE_ANNOUNCE_INTERVAL_MS } from './advert.ts';
 import { DEFAULT_SELF_MATCH_THRESHOLD } from './replica.ts';
 import {
   DEFAULT_MAX_CONCURRENT_PER_PEER,
@@ -267,7 +268,7 @@ async function cmdImport(args: Args): Promise<void> {
 async function cmdServe(args: Args): Promise<void> {
   const corpora = await loadCorpora(list(args, 'corpus'));
   const port = num(args, 'port', 0);
-  const announceInterval = num(args, 'announce-interval', 30_000);
+  const announceInterval = num(args, 'announce-interval', DEFAULT_NODE_ANNOUNCE_INTERVAL_MS);
   const node = await RagNode.create({
     corpora,
     listen: [`/ip4/127.0.0.1/tcp/${port}`],

@@ -84,7 +84,7 @@ node packages/node/src/cli.ts serve `
 |---|---|---|
 | `--corpus 域名=目录` | 无（必需） | 可重复；一个节点可持多域 |
 | `--port` | 0（随机） | TCP 监听端口 |
-| `--announce-interval` | 30000 ms | 公告周期。**客户端据此推导等待窗口**，调小能加速发现 |
+| `--announce-interval` | 1000 ms | 公告周期。**客户端据此推导等待窗口**，调小能加速发现。第 26.5 轮由 30000ms 下调为 1000ms（冷发现预算 3s 内可完成） |
 | `--bootstrap` | 无 | 引导节点 multiaddr，可重复 |
 | `--replica-group` | `''`（未声明） | **内容组标识**，见 §5 |
 | `--ip-colocation-penalty` | `off` | 同机多副本必须保持 `off`，见 §7 |
