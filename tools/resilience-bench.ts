@@ -426,6 +426,18 @@ async function main(): Promise<void> {
     responseMode: 'idscore',
   };
 
+  // 「关闭基线」：第 29 轮起，韧性开关的**代码默认值**已定案
+  // （重试 1 次 / 每 peer 并发上限 1 / 合并开 / 缓存关）。
+  // 本工具的对照组必须**显式钉死**这些开关 —— 否则基线会继承新默认值，
+  // 对照失效、第 28 轮那批数字再也复现不出来。
+  const OFF_BASELINE: QueryOptions = {
+    maxRetries: 0,
+    maxConcurrentPerPeer: 0,
+    minIntervalPerPeerMs: 0,
+    coalesce: false,
+    resultCacheTtlMs: 0,
+  };
+
   const ctx: Ctx = {
     domain: target.domain,
     manifest: target.manifest,
@@ -452,7 +464,7 @@ async function main(): Promise<void> {
             ctx,
             'retry-rescue',
             `maxRetries=${maxRetries}`,
-            { maxRetries, retryBaseDelayMs: 200 },
+            { ...OFF_BASELINE, maxRetries, retryBaseDelayMs: 200 },
             args.trials,
             server,
             addrs,
@@ -489,7 +501,7 @@ async function main(): Promise<void> {
             ctx,
             'retry-cost',
             `maxRetries=${maxRetries}`,
-            { maxRetries, retryBaseDelayMs: 200 },
+            { ...OFF_BASELINE, maxRetries, retryBaseDelayMs: 200 },
             Math.max(1, Math.min(3, args.trials)),
             server,
             addrs,
@@ -530,7 +542,7 @@ async function main(): Promise<void> {
           ctx,
           'no-retry-on-rejected',
           'maxRetries=2',
-          { maxRetries: 2, retryBaseDelayMs: 200 },
+          { ...OFF_BASELINE, maxRetries: 2, retryBaseDelayMs: 200 },
           Math.max(1, Math.min(3, args.trials)),
           server,
           addrs,
@@ -557,14 +569,14 @@ async function main(): Promise<void> {
       const addrs = addrOf(server);
       const configs: ConfigResult[] = [];
       configs.push(
-        await runConcurrent(ctx, 'rate-limit', '不限流', {}, args.concurrency, server, addrs),
+        await runConcurrent(ctx, 'rate-limit', '不限流', { ...OFF_BASELINE }, args.concurrency, server, addrs),
       );
       configs.push(
         await runConcurrent(
           ctx,
           'rate-limit',
           'maxConcurrentPerPeer=1',
-          { maxConcurrentPerPeer: 1 },
+          { ...OFF_BASELINE, maxConcurrentPerPeer: 1 },
           args.concurrency,
           server,
           addrs,
@@ -603,14 +615,14 @@ async function main(): Promise<void> {
       const addrs = addrOf(server);
       const configs: ConfigResult[] = [];
       configs.push(
-        await runConcurrent(ctx, 'coalesce', '不合并', {}, args.concurrency, server, addrs),
+        await runConcurrent(ctx, 'coalesce', '不合并', { ...OFF_BASELINE }, args.concurrency, server, addrs),
       );
       configs.push(
         await runConcurrent(
           ctx,
           'coalesce',
           'coalesce=true',
-          { coalesce: true },
+          { ...OFF_BASELINE, coalesce: true },
           args.concurrency,
           server,
           addrs,
@@ -643,6 +655,7 @@ async function main(): Promise<void> {
         const t0 = Date.now();
         const res = await queryDomain(client, target.domain, vector, ctx.k, {
           ...baseOptions,
+          ...OFF_BASELINE,
           resultCacheTtlMs: args.cacheTtlMs,
           metrics,
         });
@@ -732,7 +745,9 @@ async function main(): Promise<void> {
       },
       note:
         '本工具不判定 PASS/FAIL：韧性开关没有既有 Gate 线（见 docs/progress.md §2），' +
-        '输出的是实测数字与显式结论；开关默认值属运维口径，未授权决定',
+        '输出的是实测数字与显式结论。' +
+        '韧性开关的代码默认值已于**第 29 轮定案**（重试 1 次 / 每 peer 并发上限 1 / 合并开 / 缓存关），' +
+        '因此本工具的「关闭基线」全部**显式钉死**这些开关，保证与第 28 轮的对照数字同口径、可复现',
       caveat: [
         '**客户端与服务端同进程**：客户端的超时定时器与服务端的 CPU 工作共享同一个事件循环，' +
           '服务端做全表扫描时会推迟客户端的定时器 ⇒ 客户端侧延迟被**高估**，' +

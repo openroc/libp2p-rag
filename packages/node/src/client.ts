@@ -36,7 +36,12 @@ import { analyzeReplicas, emptyReplicaAnalysis, isReplicaConfirmed, selectFailCl
 import type { PeerReplicaView, ReplicaAnalysis, FilteredHit, RescoredHit } from './replica.ts';
 import { DEFAULT_SELF_MATCH_THRESHOLD } from './replica.ts';
 import {
+  DEFAULT_COALESCE,
+  DEFAULT_MAX_CONCURRENT_PER_PEER,
+  DEFAULT_MAX_RETRIES,
+  DEFAULT_MIN_INTERVAL_PER_PEER_MS,
   DEFAULT_RATE_LIMIT_QUEUE,
+  DEFAULT_RESULT_CACHE_TTL_MS,
   DEFAULT_RETRY_BASE_DELAY_MS,
   DEFAULT_RETRY_MAX_DELAY_MS,
   RateLimitError,
@@ -216,13 +221,17 @@ export interface QueryOptions {
    */
   failClosedOnDivergence?: boolean;
   /**
-   * 失败重试次数（默认 0 = 不重试）。
+   * 失败重试次数（**第 29 轮定案：默认 1**）。
    *
    * 只对 `timeout` / `error` 重试；`rejected`（带错误码的显式拒答）是**确定答案**，
    * 重试它只会把同一个错误再问一遍并放大负载。
    *
-   * 默认 0 是刻意的：既有 Gate 数字是在「不重试」口径下测的，
-   * 打开重试会改变延迟与负载口径，必须显式开启。
+   * 默认值从 0 改成 1 的依据（第 28 轮实测）：「同一 nonce 首次失败」不重试时成功
+   * 0/5，重试 1 次成功 5/5；重试 2 次仍是 5/5（`retries_total` 相同 ⇒ 成功即停）
+   * ⇒ 多给次数没有额外收益；而恒超时下每多一次就多付满一个 timeout
+   * （p95 957 → 1848 → 3056ms）⇒ **1 次是拐点**。
+   *
+   * ⚠️ 这是**测量口径变更**：第 29 轮之前的 Gate 数字是「不重试」口径下测的。
    */
   maxRetries?: number;
   /** 重试退避基数（毫秒）；第 n 次重试等待 base * 2^(n-1) */
@@ -230,27 +239,38 @@ export interface QueryOptions {
   /** 重试退避上限（毫秒） */
   retryMaxDelayMs?: number;
   /**
-   * 每个 peer 允许的并发请求数（默认 0 = 不限）。
+   * 每个 peer 允许的并发请求数（**第 29 轮定案：默认 1**）。
    *
    * 限流是**保护 peer**：本机多查询并发压垮对方 ⇒ 全盘超时。
    * 队列满时显式报错（RateLimitError → 计入该 peer 的 error），
    * 不静默丢请求（静默丢请求会制造「无人应答」的错误结论）。
+   *
+   * 默认值从「不限」改成 1 的依据（第 28 轮实测）：服务端是 **CPU 同步全表扫描**
+   * （单次查询 p50 187ms）⇒ 8 并发打同一个 peer 时不限流 **0/8 全部超时**，
+   * 限流=1 ⇒ **8/8 应答**且 p95 几乎不变（1486 → 1506ms）。
    */
   maxConcurrentPerPeer?: number;
-  /** 同一 peer 两次请求的最小间隔（毫秒，默认 0 = 不限） */
+  /** 同一 peer 两次请求的最小间隔（毫秒，**第 29 轮定案：默认 0 = 不限**） */
   minIntervalPerPeerMs?: number;
   /**
-   * 结果缓存 TTL（毫秒，默认 0 = 关闭）。
+   * 结果缓存 TTL（毫秒，**第 29 轮定案：默认 0 = 关闭**）。
    *
    * 只缓存**成功**的结果；失败/无人应答的结果不入缓存
    * （否则一次网络故障会被固化成整个 TTL 窗口的「查不到内容」）。
+   *
+   * 默认保持关闭的依据（第 28 轮实测）：TTL 内的**陈旧命中会零错误地返回旧结果**
+   * ⇒ 掩盖上游故障，与「失败必须显式报错」冲突 ⇒ 要用就显式开，代价写进 SLA。
    */
   resultCacheTtlMs?: number;
   /**
-   * 是否合并同一语义下的**并发**查询（默认 false）。
+   * 是否合并同一语义下的**并发**查询（**第 29 轮定案：默认开**）。
    *
    * 合并 = 共享同一个在途 promise，后到的查询不额外发请求。
-   * 与结果缓存的区别：缓存跨请求复用（TTL），合并只作用于在途请求。
+   * 与结果缓存的区别：缓存跨请求复用（TTL），合并只作用于在途请求
+   * ⇒ **合并没有陈旧代价**（不会掩盖上游故障），因此可以默认开。
+   *
+   * 依据（第 28 轮实测）：8 个并发同语义查询，不合并时上游打 8 次（0/8 应答），
+   * 合并后上游只打 1 次（搭车 7 次）、**8/8 应答**。
    */
   coalesce?: boolean;
 }
@@ -436,8 +456,8 @@ async function queryPeerWithRetry(
   metrics: ClientMetrics | undefined,
   opts: QueryOptions,
 ): Promise<{ response?: SearchResponse; outcome: PeerOutcome }> {
-  const maxConcurrent = opts.maxConcurrentPerPeer ?? 0;
-  const minInterval = opts.minIntervalPerPeerMs ?? 0;
+  const maxConcurrent = opts.maxConcurrentPerPeer ?? DEFAULT_MAX_CONCURRENT_PER_PEER;
+  const minInterval = opts.minIntervalPerPeerMs ?? DEFAULT_MIN_INTERVAL_PER_PEER_MS;
   const useLimiter = maxConcurrent > 0 || minInterval > 0;
 
   const attempt = async (): Promise<{
@@ -476,7 +496,7 @@ async function queryPeerWithRetry(
     }
   };
 
-  const maxRetries = opts.maxRetries ?? 0;
+  const maxRetries = opts.maxRetries ?? DEFAULT_MAX_RETRIES;
   if (maxRetries <= 0) return await attempt();
 
   const { value } = await runWithRetry(
@@ -591,12 +611,12 @@ function resilienceKey(
     `divergence=${String(opts.failClosedOnDivergence ?? false)}`,
     `dht=${String(opts.useDht ?? true)}`,
     `hotCache=${String(opts.hotCacheTtlMs ?? DEFAULT_HOT_CACHE_TTL_MS)}`,
-    `maxRetries=${opts.maxRetries ?? 0}`,
+    `maxRetries=${opts.maxRetries ?? DEFAULT_MAX_RETRIES}`,
     `retryBase=${opts.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS}`,
     `retryMax=${opts.retryMaxDelayMs ?? DEFAULT_RETRY_MAX_DELAY_MS}`,
-    `maxConc=${opts.maxConcurrentPerPeer ?? 0}`,
-    `minInterval=${opts.minIntervalPerPeerMs ?? 0}`,
-    `cacheTtl=${opts.resultCacheTtlMs ?? 0}`,
+    `maxConc=${opts.maxConcurrentPerPeer ?? DEFAULT_MAX_CONCURRENT_PER_PEER}`,
+    `minInterval=${opts.minIntervalPerPeerMs ?? DEFAULT_MIN_INTERVAL_PER_PEER_MS}`,
+    `cacheTtl=${opts.resultCacheTtlMs ?? DEFAULT_RESULT_CACHE_TTL_MS}`,
     `embedFp=${node.localEmbedFp ?? ''}`,
     `vec=${vectorFingerprint(vector)}`,
   ];
@@ -617,8 +637,10 @@ function cloneResult(r: QueryResult): QueryResult {
  * - 结果缓存命中 ⇒ 直接返回，连发现阶段都不付；
  * - 同 key 的并发查询合并 ⇒ 只有第一个真正发请求，其余搭车。
  *
- * 两者默认关闭（`resultCacheTtlMs = 0`、`coalesce = false`），
- * 以免改变既有 Gate 数字的测量口径。
+ * 两者默认**缓存关闭**（`resultCacheTtlMs = 0`）、**合并开启**（`coalesce = true`）：
+ * - 缓存关闭：陈旧命中会零错误返回旧结果，掩盖上游故障（与「失败必须显式报错」冲突）。
+ * - 合并开启：合并只作用于**在途**请求，没有陈旧代价，且能把上游扇出从 N 压到 1。
+ * 这是第 29 轮的**测量口径变更**（原默认：两者均关闭）。
  */
 export async function queryDomain(
   node: RagNode,
@@ -628,7 +650,7 @@ export async function queryDomain(
   opts: QueryOptions = {},
 ): Promise<QueryResult> {
   const metrics = opts.metrics;
-  const resultCacheTtlMs = opts.resultCacheTtlMs ?? 0;
+  const resultCacheTtlMs = opts.resultCacheTtlMs ?? DEFAULT_RESULT_CACHE_TTL_MS;
   const key = resilienceKey(node, domain, vector, k, opts);
 
   if (resultCacheTtlMs > 0) {
@@ -644,7 +666,7 @@ export async function queryDomain(
 
   let result: QueryResult;
   let coalesced = false;
-  if (opts.coalesce) {
+  if (opts.coalesce ?? DEFAULT_COALESCE) {
     const c = await node.resilience.coalescer.run<QueryResult>(key, run);
     coalesced = c.coalesced;
     // 搭车的查询拿到的是**leader 的同一个对象** ⇒ 复制一份，

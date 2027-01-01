@@ -268,6 +268,7 @@ node tools/poison-report.ts --baseline evalset/result-r2-alive-failclosed.json \
 | `--timeout-ms` | 单查询超时 |
 | `--base-port` | serve 进程起始端口（**各档互不重叠**） |
 | `--scenario` | 场景名（进报告） |
+| `--resilience` | `default`（用代码默认值：重试 1 / 每 peer 并发上限 1 / 最小间隔 0 / 缓存关 / 合并开）/ `off`（显式钉死五个开关为关闭值 ⇒ 复现第 29 轮之前的口径） |
 | `--out` | 结果 JSON 路径 |
 
 **`format_version` 变更史**（数字不可跨版本比较）：
@@ -281,6 +282,27 @@ node tools/poison-report.ts --baseline evalset/result-r2-alive-failclosed.json \
 | v8 → v9 | 多恶意副本（`--malicious-replica` 逗号列表、`malicious_replicas`、`whole_domain_compromised`） |
 
 报告工具 `poison-report.ts`：`v1` → `v2`（多恶意副本明细 + 整域被控口径说明段；Gate 三态 `PASS`/`FAIL`/`UNDETECTABLE`）。
+
+### 6.1 韧性口径对照（`--resilience off|default`，第 29 轮新增）
+
+第 29 轮给韧性开关定了案并**改了代码默认值**（重试 1 / 每 peer 并发上限 1 / 最小间隔 0 / 缓存关 / 合并开）。
+于是「改之前的测量口径」必须能被**显式复现**，否则新旧对照无从谈起：
+
+```bash
+# ① 旧口径（五个开关全部钉死为关闭值）—— 复现第 29 轮之前的测量条件
+node tools/eval-p2p.ts --shards-dir corpus/shards --evalset evalset/evalset.json \
+  --queries 520 --k 10 --k-prime 30 --modes full,snippet,idscore \
+  --resilience off --out evalset/result-r29-resilience-off.json
+
+# ② 新口径（不传任何韧性开关 ⇒ 用代码默认值）
+node tools/eval-p2p.ts --shards-dir corpus/shards --evalset evalset/evalset.json \
+  --queries 520 --k 10 --k-prime 30 --modes full,snippet,idscore \
+  --resilience default --out evalset/result-r29-resilience-default.json
+```
+
+> **别踩这个坑**：想拿「旧口径基线」却**不传开关**，等于用**新**默认值跑了一遍 ⇒ 对照变成同义反复。
+> 基线必须**显式钉死**关闭值，两次运行**用同一份新代码**，只差这五个开关。
+> 两次运行要**串行**（并行会因 CPU 竞争污染 p95）。开关口径会写进结果文件的 `config.resilience`。
 
 ---
 

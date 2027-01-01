@@ -35,6 +35,14 @@
  *   --kill-shard N      「杀光某分片」方案里被杀分片的下标
  *   --scenario NAME     场景名（写进结果文件，便于对照）
  *
+ * 客户端韧性口径（第 29 轮新增）：
+ *   --resilience default|off
+ *                       default  用代码默认值（重试 1 / 每 peer 并发上限 1 /
+ *                               最小间隔 0 / 结果缓存关 / 请求合并开）
+ *                       off      显式钉死五个开关为关闭值 ⇒ 复现第 29 轮之前的口径
+ *                               （改默认值之后，旧口径基线必须靠这个开关拿到，
+ *                                 否则基线会继承新默认值 ⇒ 对照变成同义反复）
+ *
  *   副本组标识 = **分片名**（内容相同的一组副本共用一个标识），
  *   所以客户端能在组内做命中集合/分数的交叉比对。
  *
@@ -123,9 +131,33 @@ interface Args {
    * 用来做同拓扑对照（同一批进程、同一批查询，只改客户端的处置方式）。
    */
   failOpen: boolean;
+  /**
+   * 客户端韧性开关口径（**第 29 轮起**）：
+   * - `default`：不传任何韧性开关 ⇒ 用**代码默认值**（重试 1 / 每 peer 并发上限 1 /
+   *   最小间隔 0 / 结果缓存关 / 请求合并开，第 29 轮定案）。
+   * - `off`：**显式钉死**五个开关为关闭值（重试 0 / 不限流 / 最小间隔 0 /
+   *   不缓存 / 不合并）⇒ 复现第 29 轮之前的测量口径。
+   *
+   * 存在的理由：改代码默认值之后，「旧口径基线」**不能再靠「改回旧代码」得到**，
+   * 必须有一条显式的、可复现的开关来钉住关闭值；否则新旧口径的对照无从谈起
+   * （基线会继承新默认值 ⇒ 对照变成同义反复）。
+   */
+  resilienceMode: 'default' | 'off';
   /** 自我匹配阈值（余弦），透传给客户端 */
   selfMatchThreshold: number;
 }
+
+/**
+ * 韧性开关的「全部关闭」口径（与 `packages/node/src/resilience.ts` 的默认值常量相反）。
+ * 只在 `--resilience off` 时传给客户端。
+ */
+const RESILIENCE_OFF = {
+  maxRetries: 0,
+  maxConcurrentPerPeer: 0,
+  minIntervalPerPeerMs: 0,
+  coalesce: false,
+  resultCacheTtlMs: 0,
+} as const;
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
@@ -154,6 +186,7 @@ function parseArgs(argv: string[]): Args {
     maliciousShard: 's00',
     maliciousReplicas: [1],
     failOpen: false,
+    resilienceMode: 'default',
     selfMatchThreshold: 0.99,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -222,6 +255,13 @@ function parseArgs(argv: string[]): Args {
       args.maliciousReplicas = [...new Set(nums)].sort((a, b) => a - b);
     }
     else if (a === '--fail-open') args.failOpen = true;
+    else if (a === '--resilience') {
+      const v = next();
+      if (v !== 'off' && v !== 'default') {
+        throw new Error(`--resilience 只能是 off 或 default，收到 ${v}`);
+      }
+      args.resilienceMode = v;
+    }
     else if (a === '--self-match-threshold') args.selfMatchThreshold = Number(next());
   }
   if (!Number.isInteger(args.queries) || args.queries <= 0) {
@@ -492,6 +532,13 @@ async function main(): Promise<void> {
   console.log(
     `[eval] 客户端处置口径：${args.failOpen ? 'fail-open（只报不改）' : 'fail-closed（检出即剔除）'}` +
       ` 自我匹配阈值=${args.selfMatchThreshold}`,
+  );
+  console.log(
+    `[eval] 客户端韧性口径：${
+      args.resilienceMode === 'off'
+        ? 'off（显式钉死：重试 0 / 不限流 / 最小间隔 0 / 不缓存 / 不合并）'
+        : 'default（用代码默认值：重试 1 / 每 peer 并发上限 1 / 最小间隔 0 / 缓存关 / 合并开）'
+    }`,
   );
 
   // ---------- 找分片目录（域 / 副本组 / 每份副本的语料位置） ----------
@@ -808,6 +855,7 @@ async function main(): Promise<void> {
                 responseMode: mode,
                 failClosed: !args.failOpen,
                 selfMatchThreshold: args.selfMatchThreshold,
+                ...(args.resilienceMode === 'off' ? RESILIENCE_OFF : {}),
                 metrics,
               }),
             ),
@@ -1088,6 +1136,11 @@ async function main(): Promise<void> {
         fail_closed: !args.failOpen,
         /** 自我匹配阈值（余弦），透传给客户端 */
         self_match_threshold: args.selfMatchThreshold,
+        /**
+         * 客户端韧性开关口径（第 29 轮新增）：
+         * `default` = 用代码默认值；`off` = 显式钉死全部关闭（复现第 29 轮之前的口径）。
+         */
+        resilience: args.resilienceMode,
       },
       // 主轮次（full / k' = --k-prime）的明细字段：保持与旧格式兼容
       recall: primary.recall,
