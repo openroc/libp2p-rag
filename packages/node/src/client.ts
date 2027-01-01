@@ -647,7 +647,9 @@ export async function queryDomain(
   if (opts.coalesce) {
     const c = await node.resilience.coalescer.run<QueryResult>(key, run);
     coalesced = c.coalesced;
-    result = c.value;
+    // 搭车的查询拿到的是**leader 的同一个对象** ⇒ 复制一份，
+    // 否则一个调用方改了结果会连带改到另一个调用方（以及缓存里的快照）。
+    result = c.coalesced ? cloneResult(c.value) : c.value;
   } else {
     result = await run();
   }

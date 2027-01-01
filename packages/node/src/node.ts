@@ -67,6 +67,34 @@ export interface NodeMetrics {
   queries_rejected_domain: number;
   queries_rejected_bad_request: number;
   queries_failed: number;
+  /**
+   * 因**故障注入**而被人为破坏掉的请求数（仅实测模式会非 0）。
+   *
+   * 它的作用是**独立取证**：客户端侧看到「超时/失败」时，
+   * 需要有一个不依赖客户端的证据证明故障确实被注入了。
+   */
+  faults_injected: number;
+}
+
+/**
+ * **仅供韧性实测使用**的请求级故障注入模式。
+ *
+ * - `fail_first_per_nonce`：**同一个 nonce 的第一次请求直接断开流**，
+ *   之后的同 nonce 请求正常应答。
+ *   客户端重试时**复用同一个 nonce**（请求对象只构造一次），
+ *   所以这个模式精确模拟「一次瞬时故障 ⇒ 重试可救回」。
+ * - `fail_all`：所有请求都断开流（客户端看到通信失败 ⇒ 可重试）。
+ * - `delay_all`：所有请求都延迟 `delayMs` 后再应答
+ *   （配合客户端超时 ⇒ 稳定触发超时）。
+ * - `reject_all`：所有请求都返回**带错误码的显式拒答**
+ *   （客户端看到 `rejected` ⇒ 按口径不重试）。
+ */
+export type FaultMode = 'fail_first_per_nonce' | 'fail_all' | 'delay_all' | 'reject_all';
+
+export interface FaultInjection {
+  mode: FaultMode;
+  /** `delay_all` 的延迟毫秒数，默认 3000 */
+  delayMs?: number;
 }
 
 export interface RagNodeOptions {
@@ -130,6 +158,22 @@ export interface RagNodeOptions {
    * **绝不可在生产里打开**：它等于允许节点端出自相矛盾的语料。
    */
   allowInconsistentCorpus?: boolean;
+  /**
+   * **仅供韧性实测使用**：请求级故障注入。
+   *
+   * 默认 undefined = 不注入任何故障，行为与改造前完全一致。
+   *
+   * 为什么需要它：韧性（重试 / 限流 / 合并 / 缓存）的价值**只有在有故障时**才谈得上，
+   * 而「第一次请求失败、第二次成功」这种瞬时故障**没法靠自然涌现复现**
+   * （真实网络抖动不可控、不可重复）。没有确定性注入，就只能给出
+   * 「理论上重试能救回」这种**不可复核**的结论。
+   *
+   * 口径纪律：
+   * - 这是**测量脚手架**，不是产品功能 —— 不改协议、不改默认值、不改正常路径；
+   * - 注入计数记在 `metrics.faults_injected`，可与客户端侧现象**互相印证**；
+   * - **绝不可在生产里打开**：那等于给自己人制造故障。
+   */
+  faultInjection?: FaultInjection;
   log?: (msg: string) => void;
 }
 
@@ -185,6 +229,7 @@ export class RagNode {
     queries_rejected_domain: 0,
     queries_rejected_bad_request: 0,
     queries_failed: 0,
+    faults_injected: 0,
   };
 
   /** 域 → 本地语料 */
@@ -224,6 +269,10 @@ export class RagNode {
   private readonly provideIntervalMs: number;
   /** 副本组标识（Phase 2）；'' = 未声明 */
   private readonly replicaGroup: string;
+  /** 故障注入配置（仅实测用；null = 不注入） */
+  private readonly fault: FaultInjection | null;
+  /** 已经见过故障的 nonce（`fail_first_per_nonce` 模式用） */
+  private readonly faultNonces = new Set<string>();
   /** 引导节点 multiaddr（启动时拨号） */
   private readonly bootstrap: string[] | undefined;
   readonly log: (msg: string) => void;
@@ -242,6 +291,7 @@ export class RagNode {
     this.announceIntervalMs = opts.announceIntervalMs ?? 30_000;
     this.provideIntervalMs = opts.provideIntervalMs ?? 60_000;
     this.replicaGroup = opts.replicaGroup ?? '';
+    this.fault = opts.faultInjection ?? null;
     this.bootstrap = opts.bootstrap;
     this.log = opts.log ?? (() => {});
     this.explicitEmbedFp = opts.localEmbedFp;
@@ -627,13 +677,68 @@ export class RagNode {
     return undefined;
   }
 
+  /**
+   * 决定本次请求要不要被**注入故障**（仅实测模式）。
+   *
+   * 返回 `'fail'` = 直接断开流（客户端看到通信失败 ⇒ 可重试）；
+   * 返回 `'delay'` = 延迟应答（配合客户端超时 ⇒ 稳定触发超时）；
+   * 返回 `'reject'` = 返回带错误码的显式拒答（客户端看到 rejected ⇒ 不重试）；
+   * 返回 `'ok'` = 正常处理。
+   */
+  #faultAction(req: SearchRequest): 'fail' | 'delay' | 'reject' | 'ok' {
+    const fault = this.fault;
+    if (!fault) return 'ok';
+    if (fault.mode === 'fail_all') {
+      this.metrics.faults_injected += 1;
+      return 'fail';
+    }
+    if (fault.mode === 'delay_all') {
+      this.metrics.faults_injected += 1;
+      return 'delay';
+    }
+    if (fault.mode === 'reject_all') {
+      this.metrics.faults_injected += 1;
+      return 'reject';
+    }
+    // fail_first_per_nonce：同一 nonce 的第一次失败，之后正常
+    const nonce = typeof req?.nonce === 'string' ? req.nonce : '';
+    if (this.faultNonces.has(nonce)) return 'ok';
+    this.faultNonces.add(nonce);
+    this.metrics.faults_injected += 1;
+    return 'fail';
+  }
+
   async #registerProtocol(): Promise<void> {
     await this.libp2p.handle(PROTOCOL_ID, async (stream: Stream) => {
       let response: SearchResponse;
       try {
         const raw = await readMessage(stream, this.requestTimeoutMs);
         const req = decodeMessage<SearchRequest>(raw);
-        response = await this.handleSearchRequest(req);
+        const action = this.#faultAction(req);
+        if (action === 'fail') {
+          // 直接断开流：客户端读不到消息 ⇒ 通信失败（可重试）
+          this.metrics.queries_failed += 1;
+          try {
+            stream.abort(new Error('故障注入：本次请求被丢弃'));
+          } catch {
+            // 对端可能已经走了：忽略（故障已计数）
+          }
+          return;
+        }
+        if (action === 'delay') {
+          const ms = this.fault?.delayMs ?? 3_000;
+          await new Promise((r) => setTimeout(r, ms));
+        }
+        if (action === 'reject') {
+          response = {
+            v: 1,
+            nonce: typeof req?.nonce === 'string' ? req.nonce : '',
+            ok: false,
+            error: { code: ErrorCode.Internal, message: '故障注入：显式拒答' },
+          };
+        } else {
+          response = await this.handleSearchRequest(req);
+        }
       } catch (err) {
         this.metrics.queries_failed += 1;
         response = {
