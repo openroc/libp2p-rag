@@ -49,7 +49,7 @@ import { RagNode } from './node.ts';
 import { DEFAULT_RESPONSE_MODE, RESPONSE_MODES, domainHash } from './protocol.ts';
 import type { ResponseModeValue } from './protocol.ts';
 import { DEFAULT_NODE_ANNOUNCE_INTERVAL_MS } from './advert.ts';
-import { DEFAULT_SELF_MATCH_THRESHOLD } from './replica.ts';
+import { DEFAULT_SELF_MATCH_THRESHOLD } from './failclosed.ts';
 import {
   DEFAULT_MAX_CONCURRENT_PER_PEER,
   DEFAULT_MAX_RETRIES,

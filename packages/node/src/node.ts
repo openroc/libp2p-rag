@@ -1,5 +1,5 @@
 /**
- * 节点运行时（Phase 0b）。
+ * 节点运行时（Phase 0b）—— **适配层**：把 libp2p 接到本项目的协议与语料上。
  *
  * 组成：
  * - 传输/身份：js-libp2p + Noise
@@ -11,91 +11,50 @@
  * - 公告作者身份**只取自验签通过的签名者**，payload 自报 peer_id 只用于检测冒名。
  * - 服务端**绝不转发、再搜索**（禁止递归扇出，深度 = 1）。
  * - 写/读失败必须显式报错，**不得静默返回空结果**。
+ *
+ * 分层（重构后）：本文件只做「接线」，业务规则在 `search-service.ts`，
+ * 线协议在 `protocol.ts` / `advert.ts`，传输原语在 `transport.ts`，
+ * 发现平面的 CID 映射在 `dht.ts`，端口契约在 `ports.ts`。
  */
 
-import { identify } from '@libp2p/identify';
 import { gossipsub, StrictSign } from '@libp2p/gossipsub';
+import { identify } from '@libp2p/identify';
 import { kadDHT, removePublicAddressesMapper } from '@libp2p/kad-dht';
 import type { KadDHT } from '@libp2p/kad-dht';
-import type { GossipSub } from '@libp2p/gossipsub';
-import type { Identify } from '@libp2p/identify';
-import type { Ping } from '@libp2p/ping';
 import { noise } from '@libp2p/noise';
 import { ping } from '@libp2p/ping';
 import { tcp } from '@libp2p/tcp';
 import { yamux } from '@libp2p/yamux';
 import { multiaddr } from '@multiformats/multiaddr';
 import type { Stream } from '@libp2p/interface';
-import { CID } from 'multiformats/cid';
-import * as raw from 'multiformats/codecs/raw';
-import { sha256 } from 'multiformats/hashes/sha2';
 import { createLibp2p } from 'libp2p';
-import type { Libp2p } from 'libp2p';
 
 import { chunkId } from '../../core/src/contract.ts';
 import type { Corpus } from '../../core/src/index.ts';
 import { buildAdvert, checkAdvert, parseAdvert, DEFAULT_NODE_ANNOUNCE_INTERVAL_MS } from './advert.ts';
 import type { Advert } from './advert.ts';
+import { domainCid } from './dht.ts';
+import type { RagLibp2p } from './libp2p-types.ts';
 import { merkleRoot } from './merkle.ts';
+import type { NodeMetrics } from './metrics.ts';
+import type { RouteCacheEntry } from './ports.ts';
 import { createResilienceState } from './resilience.ts';
 import type { ResilienceState } from './resilience.ts';
+import { SearchService } from './search-service.ts';
+import { readMessage } from './transport.ts';
 import {
-  DEFAULT_RESPONSE_MODE,
   ErrorCode,
   PROTOCOL_ID,
-  ResponseMode,
   advertTopic,
   decodeMessage,
   domainHash,
   encodeMessage,
-  hitsDigest,
   isAdvertTopic,
-  makeSnippet,
   randomNonce,
-  validateRequest,
 } from './protocol.ts';
-import type { SearchRequest, SearchResponse, WireHit } from './protocol.ts';
+import type { SearchRequest, SearchResponse } from './protocol.ts';
 
-export interface NodeMetrics {
-  adverts_sent: number;
-  adverts_received: number;
-  adverts_rejected_spoofed: number;
-  adverts_rejected_embed_mismatch: number;
-  adverts_rejected_malformed: number;
-  queries_received: number;
-  queries_rejected_embed_mismatch: number;
-  queries_rejected_domain: number;
-  queries_rejected_bad_request: number;
-  queries_failed: number;
-  /**
-   * 因**故障注入**而被人为破坏掉的请求数（仅实测模式会非 0）。
-   *
-   * 它的作用是**独立取证**：客户端侧看到「超时/失败」时，
-   * 需要有一个不依赖客户端的证据证明故障确实被注入了。
-   */
-  faults_injected: number;
-}
-
-/**
- * **仅供韧性实测使用**的请求级故障注入模式。
- *
- * - `fail_first_per_nonce`：**同一个 nonce 的第一次请求直接断开流**，
- *   之后的同 nonce 请求正常应答。
- *   客户端重试时**复用同一个 nonce**（请求对象只构造一次），
- *   所以这个模式精确模拟「一次瞬时故障 ⇒ 重试可救回」。
- * - `fail_all`：所有请求都断开流（客户端看到通信失败 ⇒ 可重试）。
- * - `delay_all`：所有请求都延迟 `delayMs` 后再应答
- *   （配合客户端超时 ⇒ 稳定触发超时）。
- * - `reject_all`：所有请求都返回**带错误码的显式拒答**
- *   （客户端看到 `rejected` ⇒ 按口径不重试）。
- */
-export type FaultMode = 'fail_first_per_nonce' | 'fail_all' | 'delay_all' | 'reject_all';
-
-export interface FaultInjection {
-  mode: FaultMode;
-  /** `delay_all` 的延迟毫秒数，默认 3000 */
-  delayMs?: number;
-}
+export type { NodeMetrics } from './metrics.ts';
 
 export interface RagNodeOptions {
   /** 本节点持有的语料（每个语料一个域） */
@@ -177,44 +136,31 @@ export interface RagNodeOptions {
   log?: (msg: string) => void;
 }
 
+/**
+ * **仅供韧性实测使用**的请求级故障注入模式。
+ *
+ * - `fail_first_per_nonce`：**同一个 nonce 的第一次请求直接断开流**，
+ *   之后的同 nonce 请求正常应答。
+ *   客户端重试时**复用同一个 nonce**（请求对象只构造一次），
+ *   所以这个模式精确模拟「一次瞬时故障 ⇒ 重试可救回」。
+ * - `fail_all`：所有请求都断开流（客户端看到通信失败 ⇒ 可重试）。
+ * - `delay_all`：所有请求都延迟 `delayMs` 后再应答
+ *   （配合客户端超时 ⇒ 稳定触发超时）。
+ * - `reject_all`：所有请求都返回**带错误码的显式拒答**
+ *   （客户端看到 `rejected` ⇒ 按口径不重试）。
+ */
+export type FaultMode = 'fail_first_per_nonce' | 'fail_all' | 'delay_all' | 'reject_all';
+
+export interface FaultInjection {
+  mode: FaultMode;
+  /** `delay_all` 的延迟毫秒数，默认 3000 */
+  delayMs?: number;
+}
+
 /** 域 → 提供该域的 peer（按 peer id 存最新公告） */
 export type RouteTable = Map<string, Map<string, Advert>>;
 
-/**
- * 本节点实际装的服务集合。
- * `dht` 是可选的（`useDht=false` 时不装）—— 写成可选键，
- * `createLibp2p` 的 services 映射类型就会自动把它标成可选，无需强转。
- * 注意：这里必须用 `type` 而不是 `interface` —— interface 没有隐式索引签名，
- * 满足不了 `createLibp2p<T extends ServiceMap>` 的约束。
- */
-type RagServiceMap = {
-  identify: Identify;
-  ping: Ping;
-  pubsub: GossipSub;
-  dht?: KadDHT;
-};
-
-/**
- * libp2p 3.x 把 `components`（含 `privateKey`）移出了公开的 `Libp2p` 接口，
- * 但运行时仍然存在 —— 回执签名必须用节点私钥。
- * 这里显式声明我们真正用到的那一小块，避免在业务代码里到处 `as any`。
- */
-interface Libp2pPrivateKeyAccess {
-  components: {
-    privateKey: { sign(data: Uint8Array): Promise<Uint8Array> };
-  };
-}
-
-/** 节点内部持有的 libp2p 实例类型 */
-export type RagLibp2p = Libp2p<RagServiceMap> & Libp2pPrivateKeyAccess;
-
 const encoder = new TextEncoder();
-
-/** 域哈希 → DHT provider 记录用的 CID */
-export async function domainCid(domainH: string): Promise<CID> {
-  const digest = await sha256.digest(encoder.encode(domainH));
-  return CID.create(1, raw.code, digest);
-}
 
 export class RagNode {
   readonly libp2p: RagLibp2p;
@@ -249,10 +195,7 @@ export class RagNode {
    * 没有它的话，每次查询都要重等一个完整的公告静默窗口（≥ 公告周期），
    * 热 p95 会被发现延迟而不是查询平面本身支配。
    */
-  readonly routeCache = new Map<
-    string,
-    { peers: Set<string>; announceIntervalMs: number; at: number }
-  >();
+  readonly routeCache = new Map<string, RouteCacheEntry>();
 
   /**
    * 客户端韧性状态：每 peer 限流器 / 请求合并器 / 结果缓存。
@@ -264,6 +207,9 @@ export class RagNode {
 
   readonly dht: KadDHT | null = null;
   readonly requestTimeoutMs: number;
+
+  /** 检索服务（业务规则层）：本文件只负责把请求喂进去、把应答送出去 */
+  private readonly searchService: SearchService;
 
   private readonly announceIntervalMs: number;
   private readonly provideIntervalMs: number;
@@ -304,11 +250,18 @@ export class RagNode {
       );
       this.epochs.set(corpus.manifest.domain, 1);
     }
+
+    this.searchService = new SearchService({
+      corpora: this.corpora,
+      roots: this.roots,
+      metrics: this.metrics,
+      signDigest: (digest) => this.signDigest(digest),
+    });
   }
 
   static async create(opts: RagNodeOptions): Promise<RagNode> {
     const useDht = opts.useDht ?? true;
-    const libp2p = (await createLibp2p<RagServiceMap>({
+    const libp2p = (await createLibp2p({
       addresses: { listen: opts.listen ?? ['/ip4/127.0.0.1/tcp/0'] },
       transports: [tcp()],
       connectionEncrypters: [noise()],
@@ -571,110 +524,13 @@ export class RagNode {
     return set;
   }
 
-  /** 本地查询某个域：只查自己的语料，绝不转发 */
+  /**
+   * 本地查询某个域：只查自己的语料，绝不转发。
+   *
+   * 业务规则在 `search-service.ts`，这里只做转发（保持对外的公开 API 形状不变）。
+   */
   async handleSearchRequest(req: SearchRequest): Promise<SearchResponse> {
-    const bad = validateRequest(req);
-    if (bad !== null) {
-      this.metrics.queries_rejected_bad_request += 1;
-      return {
-        v: 1,
-        nonce: typeof req?.nonce === 'string' ? req.nonce : '',
-        ok: false,
-        error: { code: ErrorCode.BadRequest, message: bad },
-      };
-    }
-    this.metrics.queries_received += 1;
-
-    const domain = this.#domainByHash(req.domain_h);
-    if (!domain) {
-      this.metrics.queries_rejected_domain += 1;
-      return {
-        v: 1,
-        nonce: req.nonce,
-        ok: false,
-        error: {
-          code: ErrorCode.DomainNotServed,
-          message: `本节点不持有域 ${req.domain_h}`,
-        },
-      };
-    }
-    const corpus = this.corpora.get(domain)!;
-    if (corpus.manifest.embed_fp !== req.embed_fp) {
-      this.metrics.queries_rejected_embed_mismatch += 1;
-      return {
-        v: 1,
-        nonce: req.nonce,
-        ok: false,
-        error: {
-          code: ErrorCode.EmbedFpMismatch,
-          message:
-            `embed_fp 不匹配：本地 ${corpus.manifest.embed_fp}，请求 ${req.embed_fp}`,
-        },
-      };
-    }
-    if (!corpus.hasVectors) {
-      this.metrics.queries_failed += 1;
-      return {
-        v: 1,
-        nonce: req.nonce,
-        ok: false,
-        error: {
-          code: ErrorCode.NoVectors,
-          message: '本地语料不含向量，无法检索（has_vectors=false）',
-        },
-      };
-    }
-
-    let hits: WireHit[];
-    try {
-      // 响应模式决定回多少内容（设计 §5.2）：
-      //   full    → 回原文（老行为）；snippet → 回短摘要；idscore → 只回 id + score（原文不出域）
-      const mode = req.response_mode ?? DEFAULT_RESPONSE_MODE;
-      hits = corpus.topK(req.q, req.k).map((h) => {
-        if (mode === ResponseMode.Idscore) {
-          return { chunk_id: h.chunk_id, score: h.score };
-        }
-        if (mode === ResponseMode.Snippet) {
-          return { chunk_id: h.chunk_id, score: h.score, text: makeSnippet(h.text) };
-        }
-        return { chunk_id: h.chunk_id, score: h.score, text: h.text };
-      });
-    } catch (err) {
-      this.metrics.queries_failed += 1;
-      return {
-        v: 1,
-        nonce: req.nonce,
-        ok: false,
-        error: { code: ErrorCode.Internal, message: (err as Error).message },
-      };
-    }
-
-    const digest = hitsDigest(hits);
-    const sig = await this.libp2p.components.privateKey.sign(encoder.encode(digest));
-    return {
-      v: 1,
-      nonce: req.nonce,
-      ok: true,
-      served_domain_h: req.domain_h,
-      embed_fp: corpus.manifest.embed_fp,
-      chunker_fp: corpus.manifest.chunker_fp ?? '',
-      hits,
-      receipt: {
-        alg: 'ed25519',
-        root: this.roots.get(domain) ?? '',
-        count: hits.length,
-        digest,
-        sig: Buffer.from(sig).toString('base64'),
-      },
-      server_ms: 0,
-    };
-  }
-
-  #domainByHash(domainH: string): string | undefined {
-    for (const domain of this.corpora.keys()) {
-      if (domainHash(domain) === domainH) return domain;
-    }
-    return undefined;
+    return await this.searchService.handleSearchRequest(req);
   }
 
   /**
@@ -706,6 +562,12 @@ export class RagNode {
     this.faultNonces.add(nonce);
     this.metrics.faults_injected += 1;
     return 'fail';
+  }
+
+  /** 用节点私钥给命中集合摘要签名（回执用） */
+  async signDigest(digest: string): Promise<string> {
+    const sig = await this.libp2p.components.privateKey.sign(encoder.encode(digest));
+    return Buffer.from(sig).toString('base64');
   }
 
   async #registerProtocol(): Promise<void> {
@@ -756,48 +618,6 @@ export class RagNode {
       await stream.close().catch(() => {});
     });
   }
-}
-
-/** 从流里读一条消息（libp2p 的 message 事件 = 一条完整消息） */
-export function readMessage(stream: Stream, timeoutMs = 10_000): Promise<Uint8Array> {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error('读取消息超时'));
-    }, timeoutMs);
-
-    const cleanup = (): void => {
-      clearTimeout(timer);
-      stream.removeEventListener('message', onMessage as never);
-      stream.removeEventListener('close', onClose as never);
-    };
-    const onMessage = (ev: { data: unknown }): void => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      const data = ev.data as Uint8Array | { subarray(): Uint8Array };
-      const bytes =
-        data instanceof Uint8Array ? data : new Uint8Array((data as { subarray(): Uint8Array }).subarray());
-      resolve(bytes);
-    };
-    const onClose = (ev: { error?: Error }): void => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(
-        new Error(
-          `流在收到消息前关闭${ev?.error ? `：${ev.error.message}` : ''}`,
-        ),
-      );
-    };
-
-    stream.addEventListener('message', onMessage as never);
-    stream.addEventListener('close', onClose as never);
-    stream.resume();
-  });
 }
 
 /** 用命中文本重算 chunk_id（客户端侧内容级校验） */

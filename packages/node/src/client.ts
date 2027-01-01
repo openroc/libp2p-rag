@@ -1,5 +1,5 @@
 /**
- * 客户端扇出与合并（设计 §4.5）。
+ * 客户端编排层（Orchestration）：发现 → 扇出 → 合并 → 校验 → fail-closed（设计 §4.5）。
  *
  * 1. 选 peer：DHT provider 记录 ∪ 公告路由表（按域哈希）
  * 2. 并行发起，各自 top-k'
@@ -11,30 +11,46 @@
  * - 每条命中的 chunk_id 用返回的文本重算（内容被改过 → 该条丢弃并计数）
  *   —— **只有 full 模式做**：snippet / idscore 不带完整原文，重算无从谈起，
  *   这时不能默默当作「已校验」，必须显式记 warning（口径限制，不是失败）
+ *
+ * ── 分层（本文件是「编排层」，只做胶水与判定）────────────────────────────
+ * 拆分前本文件 1130 行里混着五类职责：发现、传输、韧性、校验、策略。
+ * 现在每一类都有独立的归属：
+ *
+ * | 职责         | 归属                | 依赖                        |
+ * |--------------|---------------------|-----------------------------|
+ * | 宿主能力契约 | `ports.ts`          | 只含类型，不 import 任何实现 |
+ * | 发现（谁持有）| `discovery.ts`      | → ports                     |
+ * | 传输（字节进出）| `transport.ts`     | → ports + client-types      |
+ * | 副本观测     | `replica.ts`        | 纯函数，无依赖              |
+ * | fail-closed  | `failclosed.ts`     | → replica（单向）           |
+ * | 韧性（限流/重试）| `resilience.ts`   | 纯函数，无依赖              |
+ * | **编排（胶水）** | **`client.ts`（本文件）** | → 上面全部 |
+ *
+ * 关键改进：本文件**不再 import 服务端实现** `node.ts` ——
+ * 拆分前 `client.ts` 直接 `import { RagNode } from './node.ts'`，
+ * 于是消费者（客户端）依赖了被消费者（服务端）的实现，依赖方向倒置。
+ * 现在客户端只认 `ClientContext`（`ports.ts`），任何实现该端口的宿主都能跑同一套逻辑。
+ *
+ * 对外 API 保持不变：`QueryResult` / `QueryOptions` / `QueryHit` 等仍从这里导出。
  */
 
 import { peerIdFromString } from '@libp2p/peer-id';
-import type { PeerId } from '@libp2p/interface';
 import { createHash } from 'node:crypto';
 
 import { chunkId } from '../../core/src/contract.ts';
-import { domainCid, type RagNode } from './node.ts';
 import {
   DEFAULT_RESPONSE_MODE,
-  PROTOCOL_ID,
   ResponseMode,
-  decodeMessage,
   domainHash,
-  encodeMessage,
   hitsDigest,
   randomNonce,
 } from './protocol.ts';
 import type { ResponseModeValue, SearchRequest, SearchResponse, WireHit } from './protocol.ts';
-import { readMessage } from './node.ts';
 import type { ClientMetrics } from './metrics.ts';
-import { analyzeReplicas, emptyReplicaAnalysis, isReplicaConfirmed, selectFailClosed } from './replica.ts';
-import type { PeerReplicaView, ReplicaAnalysis, FilteredHit, RescoredHit } from './replica.ts';
-import { DEFAULT_SELF_MATCH_THRESHOLD } from './replica.ts';
+import { analyzeReplicas, emptyReplicaAnalysis, isReplicaConfirmed } from './replica.ts';
+import type { PeerReplicaView } from './replica.ts';
+import { DEFAULT_SELF_MATCH_THRESHOLD, selectFailClosed } from './failclosed.ts';
+import type { FilteredHit, RescoredHit } from './failclosed.ts';
 import {
   DEFAULT_COALESCE,
   DEFAULT_MAX_CONCURRENT_PER_PEER,
@@ -48,396 +64,29 @@ import {
   isRetryableStatus,
   runWithRetry,
 } from './resilience.ts';
+import type { ClientContext } from './ports.ts';
+import { dialSearch } from './transport.ts';
+import { dhtProviders, refreshRouteCache, waitForRoutes } from './discovery.ts';
+import type { RouteWaitResult } from './discovery.ts';
+import { DEFAULT_HOT_CACHE_TTL_MS, DEFAULT_SETTLE_MS } from './client-types.ts';
+import type {
+  PeerOutcome,
+  QueryDiscovery,
+  QueryHit,
+  QueryOptions,
+  QueryResult,
+} from './client-types.ts';
 
-export interface QueryHit {
-  chunk_id: string;
-  score: number;
-  text: string;
-  domain: string;
-  /** 命中该 chunk 的 peer 列表（多个 = 多副本一致） */
-  peers: string[];
-  /** 回执验签结果：true=通过，false=验签失败，null=拿不到公钥无法验 */
-  receipt_verified: boolean | null;
-  /**
-   * 内容级校验结果：true=用返回的原文重算过 chunk_id 且一致。
-   *
-   * 只有 `full` 模式才可能为 true —— `snippet` / `idscore` 模式不携带完整原文，
-   * 客户端**无法**重算 chunk_id（这是「省字节」必然付出的代价，见设计 §5.2）。
-   */
-  content_verified: boolean;
-  /**
-   * 返回这条命中的 peer 数（= 副本数）。
-   * ≥2 表示这条命中被多个持有者独立返回。
-   */
-  replicas: number;
-  /**
-   * 多副本确认：≥2 个 peer 返回了它，**且**各副本给出的分数一致。
-   *
-   * 这是 Phase 2「R≥2 跨副本交叉比对」给出的最强可用信号：
-   * 它不依赖原文（所以 `snippet`/`idscore` 模式下也成立），
-   * 但它证明的是「命中集合与分数一致」，**不是**「文本内容可验证」。
-   */
-  replica_confirmed: boolean;
-}
-
-export interface PeerOutcome {
-  peer: string;
-  status: 'ok' | 'timeout' | 'error' | 'rejected';
-  detail?: string;
-  hits: number;
-  dropped_tampered: number;
-}
-
-export interface QueryDiscovery {
-  /** 通过 gossipsub 公告路由表发现的 peer */
-  routePeers: string[];
-  /** 通过 LAN DHT provider 记录发现的 peer */
-  dhtPeers: string[];
-  /** 两个平面的并集（已去掉自己） */
-  candidates: string[];
-  /** 公告平面上观察到的最大公告周期（毫秒）；0 = 一个公告都没收到 */
-  announceIntervalMs: number;
-  /** 本次实际使用的等待窗口（毫秒）= max(settleMs, announceIntervalMs) */
-  settleMs: number;
-  /** 是否在发现预算内等到了静默窗口；false = 可能漏掉尚未公告的持有者 */
-  settled: boolean;
-}
-
-export interface QueryResult {
-  domain: string;
-  hits: QueryHit[];
-  peers: PeerOutcome[];
-  errors: string[];
-  /**
-   * 告警（不是失败）。
-   *
-   * 与 errors 分开：errors = 这次查询确实失败了；warnings = 口径限制
-   * （例如发现预算小于持有者的公告周期，可能漏掉持有者）。
-   * 但它同样**必须显式报出来**，不能默默当成「已经找齐所有持有者」。
-   */
-  warnings: string[];
-  /** 没有任何 peer 应答 → 必须显式标记，不能静默当成「没有相关内容」 */
-  unanswered: boolean;
-  /** 发现过程的来源拆分（用于验证公告平面与 DHT 平面都真实生效） */
-  discovery: QueryDiscovery;
-  /**
-   * 降级标记（Phase 2）：发现到的持有者里**有没应答的**。
-   *
-   * 含义：结果**可能不完整**（少了一个副本 ⇒ 可能少了它独有的那部分命中）。
-   * 与 `errors` 分开：每个失败 peer 的具体原因在 errors 里，
-   * 这里是「这次结果是不是降级出来的」这个**状态**。
-   */
-  degraded: boolean;
-  /** 跨副本交叉比对结果（R≥2 时才有内容） */
-  replica: ReplicaAnalysis;
-  /**
-   * 被判定为可疑并**剔除**掉的命中（fail-closed）。
-   *
-   * - 空数组：这次查询没有任何命中被判为可疑。
-   * - 非空：这些 chunk_id **一定不在** `hits` 里 —— 检出即剔除，不是「标记了还留着」。
-   *
-   * 里面包含两类证据：
-   * - `content_mismatch`：某个 peer 返回的原文重算 chunk_id 对不上（该份内容当场丢弃）；
-   * - `self_match` / `score_conflict` / `set_divergence_extra`：命中级的剔除判定。
-   */
-  filtered: FilteredHit[];
-  /**
-   * 被**降权**的命中（fail-closed，可归因的分数冲突）。
-   *
-   * 与 `filtered` 的区别：这里不是「整条命中被扔掉」，而是
-   * 「某个 peer 给出的**假高分**（余弦 ≈ 1）被剔除，命中本身保留、
-   * 分数换成其它副本给出的诚实分数」。
-   *
-   * 为什么可以这样处置：`chunk_id` 是原文的哈希 ⇒ 同一 `chunk_id` 的两份副本
-   * **原文必然相同** ⇒ 被篡改的只可能是**向量** ⇒ 留下的内容仍是真内容，
-   * 只是不再被假高分顶到 top-10 前面。
-   */
-  rescored: RescoredHit[];
-}
-
-export interface QueryOptions {
-  k?: number;
-  timeoutMs?: number;
-  /** 等待公告到达的总预算（毫秒） */
-  topicWaitMs?: number;
-  /**
-   * 路由表「静默窗口」下限（毫秒）。
-   *
-   * 实际等待窗口 = max(settleMs, 公告平面上观察到的最大公告周期)：
-   * 持有者按自己的周期**重发**公告，若我们只等一个拍脑袋的静默期，
-   * 就会在「某个持有者的公告刚好在我们订阅之后才发出」时漏掉它。
-   * 所以窗口必须至少覆盖一个完整公告周期（公告里带了自己的周期）。
-   */
-  settleMs?: number;
-  /** 是否启用 DHT provider 发现 */
-  useDht?: boolean;
-  /**
-   * 指标累加器（可选）。
-   *
-   * 传入后本次查询的请求数 / 上下行字节 / 各阶段耗时会记进去，
-   * 供 Phase 1 的 Gate 指标（热 p95、字节 ≤30KB）使用（设计 §5.6 / §7.3）。
-   */
-  metrics?: ClientMetrics;
-  /**
-   * 热路径路由缓存的有效期（毫秒）。
-   *
-   * 默认 5000ms：在这个窗口内**直接复用**上次的「域 → 持有者」，
-   * 不再重等公告静默窗口，也不重查 DHT provider。
-   * 设为 0 可关闭缓存（退化为「每次都重新发现」，冷启动口径）。
-   */
-  hotCacheTtlMs?: number;
-  /**
-   * 响应模式（设计 §5.2）：
-   *
-   * - `full`（默认，老行为）：服务端回原文 → 客户端能做**内容级校验**（重算 chunk_id），
-   *   但原文出了持有方节点，下行字节最大。
-   * - `snippet`：服务端回 id + score + 短摘要（≤300B）→ 有内容可展示，
-   *   但摘要被截断，**不能**重算 chunk_id。
-   * - `idscore`：服务端只回 id + score → 原文完全不出域，字节最小，
-   *   同样**不能**重算 chunk_id（命中集合完整性靠回执签名覆盖）。
-   */
-  responseMode?: ResponseModeValue;
-  /**
-   * fail-closed 开关（设计 §5.4.4）。
-   *
-   * - `true`（**默认**）：**检出即剔除** —— 命中一旦被判为可疑
-   *   （自我匹配 / 跨副本分数冲突），就**不进结果**，并显式报错。
-   * - `false`（fail-open）：只报不改 —— 冲突命中仍留在结果里（这是改造前的行为）。
-   *
-   * 两种口径都必须**显式报出**可疑命中，绝不允许「检出但不报」。
-   */
-  failClosed?: boolean;
-  /**
-   * 自我匹配阈值（余弦），默认 0.99。
-   *
-   * 分数 ≥ 此值 ⇒ 该 chunk 的向量被换成了查询向量（正常语料实测上限约 0.82）。
-   */
-  selfMatchThreshold?: number;
-  /**
-   * 是否把「同组集合分歧里该 peer 独有的命中」也剔除（默认 false）。
-   *
-   * 默认关的原因：它的误伤面是「副本版本不同步」（一份副本比另一份新）。
-   * 需要时应显式打开。
-   */
-  failClosedOnDivergence?: boolean;
-  /**
-   * 失败重试次数（**第 29 轮定案：默认 1**）。
-   *
-   * 只对 `timeout` / `error` 重试；`rejected`（带错误码的显式拒答）是**确定答案**，
-   * 重试它只会把同一个错误再问一遍并放大负载。
-   *
-   * 默认值从 0 改成 1 的依据（第 28 轮实测）：「同一 nonce 首次失败」不重试时成功
-   * 0/5，重试 1 次成功 5/5；重试 2 次仍是 5/5（`retries_total` 相同 ⇒ 成功即停）
-   * ⇒ 多给次数没有额外收益；而恒超时下每多一次就多付满一个 timeout
-   * （p95 957 → 1848 → 3056ms）⇒ **1 次是拐点**。
-   *
-   * ⚠️ 这是**测量口径变更**：第 29 轮之前的 Gate 数字是「不重试」口径下测的。
-   */
-  maxRetries?: number;
-  /** 重试退避基数（毫秒）；第 n 次重试等待 base * 2^(n-1) */
-  retryBaseDelayMs?: number;
-  /** 重试退避上限（毫秒） */
-  retryMaxDelayMs?: number;
-  /**
-   * 每个 peer 允许的并发请求数（**第 29 轮定案：默认 1**）。
-   *
-   * 限流是**保护 peer**：本机多查询并发压垮对方 ⇒ 全盘超时。
-   * 队列满时显式报错（RateLimitError → 计入该 peer 的 error），
-   * 不静默丢请求（静默丢请求会制造「无人应答」的错误结论）。
-   *
-   * 默认值从「不限」改成 1 的依据（第 28 轮实测）：服务端是 **CPU 同步全表扫描**
-   * （单次查询 p50 187ms）⇒ 8 并发打同一个 peer 时不限流 **0/8 全部超时**，
-   * 限流=1 ⇒ **8/8 应答**且 p95 几乎不变（1486 → 1506ms）。
-   *
-   * ⚠️ 限流队列上限是 64（`DEFAULT_RATE_LIMIT_QUEUE`）：**默认开启限流后，
-   * 单个 peer 的等待请求超过 64 个就会抛 `RateLimitError`** ⇒ 该 peer 计 `status: 'error'`
-   * （**显式失败**，不静默丢请求）。这是默认路径上的显式失败模式，不是静默降级。
-   */
-  maxConcurrentPerPeer?: number;
-  /** 同一 peer 两次请求的最小间隔（毫秒，**第 29 轮定案：默认 0 = 不限**） */
-  minIntervalPerPeerMs?: number;
-  /**
-   * 结果缓存 TTL（毫秒，**第 29 轮定案：默认 0 = 关闭**）。
-   *
-   * 只缓存**成功**的结果；失败/无人应答的结果不入缓存
-   * （否则一次网络故障会被固化成整个 TTL 窗口的「查不到内容」）。
-   *
-   * 默认保持关闭的依据（第 28 轮实测）：TTL 内的**陈旧命中会零错误地返回旧结果**
-   * ⇒ 掩盖上游故障，与「失败必须显式报错」冲突 ⇒ 要用就显式开，代价写进 SLA。
-   */
-  resultCacheTtlMs?: number;
-  /**
-   * 是否合并同一语义下的**并发**查询（**第 29 轮定案：默认开**）。
-   *
-   * 合并 = 共享同一个在途 promise，后到的查询不额外发请求。
-   * 与结果缓存的区别：缓存跨请求复用（TTL），合并只作用于在途请求
-   * ⇒ **合并没有陈旧代价**（不会掩盖上游故障），因此可以默认开。
-   *
-   * 依据（第 28 轮实测）：8 个并发同语义查询，不合并时上游打 8 次（0/8 应答），
-   * 合并后上游只打 1 次（搭车 7 次）、**8/8 应答**。
-   */
-  coalesce?: boolean;
-}
-
-/** 热路径路由缓存默认有效期（毫秒） */
-export const DEFAULT_HOT_CACHE_TTL_MS = 5_000;
-
-/** 等待窗口的默认下限（毫秒） */
-export const DEFAULT_SETTLE_MS = 1_500;
-
-export interface RouteWaitResult {
-  /** 观察到的最大公告周期（毫秒）；0 = 一个公告都没收到 */
-  announceIntervalMs: number;
-  /** 实际使用的等待窗口（毫秒） */
-  windowMs: number;
-  /** 是否在预算内等到了静默窗口 */
-  settled: boolean;
-  /** 实际等待时长（毫秒） */
-  waitedMs: number;
-}
-
-/**
- * 等待某个域的公告到达（拿到 peer 路由）。
- *
- * 注意：不能「一收到第一个公告就返回」——不同持有者的公告到达时刻不同
- * （各节点按自己的 announce 周期重发），过早返回会导致只问到一个 peer，
- * 去重/多副本场景就会漏掉其他持有者。
- *
- * 因此这里用**稳定窗口**：首次发现路由后，继续等一个静默期，
- * 期间若又出现新持有者就重新计时。静默期长度不是拍脑袋定的，而是
- * `max(settleMs, 已观察到的最大公告周期)` —— 保证覆盖一个完整公告周期，
- * 这样「在我们订阅之后才发出公告」的持有者也能被等到。
- */
-async function waitForRoutes(
-  node: RagNode,
-  domainH: string,
-  opts: { settleMs: number; budgetMs: number },
-): Promise<RouteWaitResult> {
-  const started = Date.now();
-  const deadline = started + opts.budgetMs;
-  let seen = 0;
-  let lastChange = started;
-  let announceIntervalMs = 0;
-
-  for (;;) {
-    const peers = node.routes.get(domainH);
-    const size = peers?.size ?? 0;
-    if (size > seen) {
-      // 出现了新持有者 → 重新计时
-      seen = size;
-      lastChange = Date.now();
-    }
-    for (const advert of peers?.values() ?? []) {
-      if (advert.announce_interval_ms > announceIntervalMs) {
-        announceIntervalMs = advert.announce_interval_ms;
-      }
-    }
-    const windowMs = Math.max(opts.settleMs, announceIntervalMs);
-    const now = Date.now();
-    if (seen > 0 && now - lastChange >= windowMs) {
-      return {
-        announceIntervalMs,
-        windowMs,
-        settled: true,
-        waitedMs: now - started,
-      };
-    }
-    if (now >= deadline) {
-      // 预算耗尽：可能还有持有者没公告出来 → 交给上层显式告警，不静默当「找齐了」
-      return {
-        announceIntervalMs,
-        windowMs,
-        settled: false,
-        waitedMs: now - started,
-      };
-    }
-    await new Promise((r) => setTimeout(r, 50));
-  }
-}
-
-/** 通过 DHT provider 记录找出持有该域的 peer */
-async function dhtProviders(
-  node: RagNode,
-  domainH: string,
-): Promise<string[]> {
-  if (!node.dht) return [];
-  const cid = await domainCid(domainH);
-  const found = new Set<string>();
-  try {
-    for await (const event of node.dht.findProviders(cid)) {
-      const providers = (event as { providers?: { id?: unknown }[] }).providers;
-      for (const p of providers ?? []) {
-        const id = p.id as { toString(): string } | undefined;
-        if (id) found.add(id.toString());
-      }
-    }
-  } catch (err) {
-    // libp2p 3.x 的 logger 是 ComponentLogger：没有 .error，必须先 forComponent
-    node.libp2p.logger.forComponent('p2p-rag/client').error(`[dht] findProviders 失败：${(err as Error).message}`);
-  }
-  return [...found];
-}
-
-/** 向单个 peer 发一次查询 */
-async function queryPeer(
-  node: RagNode,
-  peerId: string,
-  req: SearchRequest,
-  timeoutMs: number,
-  metrics?: ClientMetrics,
-): Promise<{ response?: SearchResponse; outcome: PeerOutcome }> {
-  const outcome: PeerOutcome = {
-    peer: peerId,
-    status: 'error',
-    hits: 0,
-    dropped_tampered: 0,
-  };
-  const started = Date.now();
-  let stream;
-  let target: PeerId;
-  try {
-    target = peerIdFromString(peerId);
-    stream = await node.libp2p.dialProtocol(target, PROTOCOL_ID);
-  } catch (err) {
-    outcome.detail = `拨号失败：${(err as Error).message}`;
-    metrics?.peer_latencies_ms.push(Date.now() - started);
-    return { outcome };
-  }
-
-  const timer = setTimeout(() => {
-    outcome.status = 'timeout';
-    outcome.detail = `超时（${timeoutMs}ms）`;
-    stream.abort(new Error('timeout'));
-  }, timeoutMs);
-
-  try {
-    const payload = encodeMessage(req);
-    if (metrics) metrics.bytes_up += payload.byteLength;
-    await stream.send(payload);
-    const raw = await readMessage(stream, timeoutMs);
-    if (metrics) metrics.bytes_down += raw.byteLength;
-    const res = decodeMessage<SearchResponse>(raw);
-    clearTimeout(timer);
-    if (!res.ok) {
-      outcome.status = 'rejected';
-      outcome.detail = `${res.error.code}: ${res.error.message}`;
-      return { outcome };
-    }
-    outcome.status = 'ok';
-    outcome.hits = res.hits.length;
-    return { response: res, outcome };
-  } catch (err) {
-    clearTimeout(timer);
-    if (outcome.status !== 'timeout') {
-      outcome.status = 'error';
-      outcome.detail = (err as Error).message;
-    }
-    return { outcome };
-  } finally {
-    metrics?.peer_latencies_ms.push(Date.now() - started);
-    await stream.close().catch(() => {});
-  }
-}
+// ── 对外 API 再导出（拆分不改调用方）──────────────────────────────────────
+export type {
+  PeerOutcome,
+  QueryDiscovery,
+  QueryHit,
+  QueryOptions,
+  QueryResult,
+} from './client-types.ts';
+export { DEFAULT_HOT_CACHE_TTL_MS, DEFAULT_SETTLE_MS } from './client-types.ts';
+export type { RouteWaitResult } from './discovery.ts';
 
 /**
  * 向单个 peer 发查询，带**每 peer 限流**与**失败重试**。
@@ -453,7 +102,7 @@ async function queryPeer(
  * 重试次数单独记在 `retries_total`。
  */
 async function queryPeerWithRetry(
-  node: RagNode,
+  ctx: ClientContext,
   peerId: string,
   req: SearchRequest,
   timeoutMs: number,
@@ -471,7 +120,7 @@ async function queryPeerWithRetry(
     let release: (() => void) | null = null;
     try {
       if (useLimiter) {
-        const permit = await node.resilience.limiter.acquire(peerId, {
+        const permit = await ctx.resilience.limiter.acquire(peerId, {
           maxConcurrent,
           minIntervalMs: minInterval,
           maxQueue: DEFAULT_RATE_LIMIT_QUEUE,
@@ -479,7 +128,7 @@ async function queryPeerWithRetry(
         release = permit.release;
         if (permit.waited && metrics) metrics.rate_limit_waits += 1;
       }
-      return await queryPeer(node, peerId, req, timeoutMs, metrics);
+      return await dialSearch(ctx, peerId, req, timeoutMs, metrics);
     } catch (err) {
       // 限流队列满等「显式失败」：必须能被上层报出来
       const detail =
@@ -520,51 +169,16 @@ async function queryPeerWithRetry(
   return value;
 }
 
-/**
- * 后台刷新某个域的路由缓存（过期时触发，不阻塞正在进行的查询）。
- *
- * 失败只记日志：后台刷新失败不影响本次查询的正确性，
- * 下次查询会再用旧路由试一次 —— 缓存是**优化**，不是**正确性依赖**。
- */
-async function refreshRouteCache(
-  node: RagNode,
-  domain: string,
-  domainH: string,
-  settleMs: number,
-  topicWaitMs: number,
-  useDht: boolean,
-): Promise<void> {
-  try {
-    const [dht, waited] = await Promise.all([
-      useDht ? dhtProviders(node, domainH) : Promise.resolve([] as string[]),
-      waitForRoutes(node, domainH, { settleMs, budgetMs: topicWaitMs }),
-    ]);
-    const peers = new Set<string>();
-    for (const p of node.routes.get(domainH)?.keys() ?? []) peers.add(p);
-    for (const p of dht) peers.add(p);
-    peers.delete(node.peerId);
-    if (peers.size > 0) {
-      node.routeCache.set(domainH, {
-        peers,
-        announceIntervalMs: waited.announceIntervalMs,
-        at: Date.now(),
-      });
-    }
-  } catch (err) {
-    node.log(`[client] 后台刷新域 ${domain} 的路由缓存失败：${(err as Error).message}`);
-  }
-}
-
 /** 校验回执（摘要 + 签名） */
 async function verifyReceipt(
-  node: RagNode,
+  ctx: ClientContext,
   peerId: string,
   res: { receipt: { digest: string; sig: string }; hits: WireHit[] },
 ): Promise<boolean | null> {
   if (res.receipt.digest !== hitsDigest(res.hits)) return false;
   let verified: boolean | null = null;
   try {
-    const pub = await node.libp2p.getPublicKey(peerIdFromString(peerId));
+    const pub = await ctx.libp2p.getPublicKey(peerIdFromString(peerId));
     const sig = new Uint8Array(Buffer.from(res.receipt.sig, 'base64'));
     const data = new TextEncoder().encode(res.receipt.digest);
     verified = await pub.verify(data, sig);
@@ -596,7 +210,7 @@ function vectorFingerprint(vector: number[]): string {
  * 当成 `full` 模式的返回（内容级校验被静默跳过），这是不可接受的。
  */
 function resilienceKey(
-  node: RagNode,
+  ctx: ClientContext,
   domain: string,
   vector: number[],
   k: number,
@@ -607,7 +221,7 @@ function resilienceKey(
     `domain=${domain}`,
     `k=${k}`,
     `mode=${opts.responseMode ?? DEFAULT_RESPONSE_MODE}`,
-    `timeout=${opts.timeoutMs ?? node.requestTimeoutMs}`,
+    `timeout=${opts.timeoutMs ?? ctx.requestTimeoutMs}`,
     `topicWait=${opts.topicWaitMs ?? 3_000}`,
     `settle=${opts.settleMs ?? DEFAULT_SETTLE_MS}`,
     `failClosed=${String(opts.failClosed ?? true)}`,
@@ -621,7 +235,7 @@ function resilienceKey(
     `maxConc=${opts.maxConcurrentPerPeer ?? DEFAULT_MAX_CONCURRENT_PER_PEER}`,
     `minInterval=${opts.minIntervalPerPeerMs ?? DEFAULT_MIN_INTERVAL_PER_PEER_MS}`,
     `cacheTtl=${opts.resultCacheTtlMs ?? DEFAULT_RESULT_CACHE_TTL_MS}`,
-    `embedFp=${node.localEmbedFp ?? ''}`,
+    `embedFp=${ctx.localEmbedFp ?? ''}`,
     `vec=${vectorFingerprint(vector)}`,
   ];
   h.update(parts.join('\u0000'));
@@ -647,7 +261,7 @@ function cloneResult(r: QueryResult): QueryResult {
  * 这是第 29 轮的**测量口径变更**（原默认：两者均关闭）。
  */
 export async function queryDomain(
-  node: RagNode,
+  ctx: ClientContext,
   domain: string,
   vector: number[],
   k = 10,
@@ -655,10 +269,10 @@ export async function queryDomain(
 ): Promise<QueryResult> {
   const metrics = opts.metrics;
   const resultCacheTtlMs = opts.resultCacheTtlMs ?? DEFAULT_RESULT_CACHE_TTL_MS;
-  const key = resilienceKey(node, domain, vector, k, opts);
+  const key = resilienceKey(ctx, domain, vector, k, opts);
 
   if (resultCacheTtlMs > 0) {
-    const cached = node.resilience.resultCache.get<QueryResult>(key);
+    const cached = ctx.resilience.resultCache.get<QueryResult>(key);
     if (cached !== undefined) {
       if (metrics) metrics.result_cache_hits += 1;
       return cloneResult(cached);
@@ -666,12 +280,12 @@ export async function queryDomain(
   }
 
   const run = async (): Promise<QueryResult> =>
-    await queryDomainInner(node, domain, vector, k, opts);
+    await queryDomainInner(ctx, domain, vector, k, opts);
 
   let result: QueryResult;
   let coalesced = false;
   if (opts.coalesce ?? DEFAULT_COALESCE) {
-    const c = await node.resilience.coalescer.run<QueryResult>(key, run);
+    const c = await ctx.resilience.coalescer.run<QueryResult>(key, run);
     coalesced = c.coalesced;
     // 搭车的查询拿到的是**leader 的同一个对象** ⇒ 复制一份，
     // 否则一个调用方改了结果会连带改到另一个调用方（以及缓存里的快照）。
@@ -687,7 +301,7 @@ export async function queryDomain(
   // 只缓存**成功**的结果：失败/无人应答入缓存会把一次网络故障
   // 固化成整个 TTL 窗口的「查不到内容」。
   if (resultCacheTtlMs > 0 && !coalesced && !result.unanswered) {
-    node.resilience.resultCache.set(key, cloneResult(result), resultCacheTtlMs);
+    ctx.resilience.resultCache.set(key, cloneResult(result), resultCacheTtlMs);
   }
   return result;
 }
@@ -696,30 +310,30 @@ export async function queryDomain(
  * 查询一个域（内层）：扇出 → 合并 → 去重 → 校验。
  */
 async function queryDomainInner(
-  node: RagNode,
+  ctx: ClientContext,
   domain: string,
   vector: number[],
   k = 10,
   opts: QueryOptions = {},
 ): Promise<QueryResult> {
-  const timeoutMs = opts.timeoutMs ?? node.requestTimeoutMs;
+  const timeoutMs = opts.timeoutMs ?? ctx.requestTimeoutMs;
   const topicWaitMs = opts.topicWaitMs ?? 3_000;
   const settleMs = opts.settleMs ?? DEFAULT_SETTLE_MS;
   const domainH = domainHash(domain);
   const errors: string[] = [];
   const warnings: string[] = [];
   const metrics = opts.metrics;
-  const queryStartedAt = Date.now();;
+  const queryStartedAt = Date.now();
 
   // 订阅该域的公告 topic（拿到「谁持有这个域」）
-  node.subscribeDomain(domain);
+  ctx.subscribeDomain(domain);
 
   // 0) 热路径缓存：设计 §5.6 要求「热路径必须缓存 域 → peer 地址」。
   //    否则每次查询都要付 ≥ 一个公告周期的发现延迟，热 p95 测的就不是查询平面了。
   //    缓存**过期时也不阻塞本次查询**：先用旧路由把查询发出去，
   //    同时在后台刷新缓存（刷新失败只记警告，不影响本次结果）。
   const hotCacheTtlMs = opts.hotCacheTtlMs ?? DEFAULT_HOT_CACHE_TTL_MS;
-  const cached = node.routeCache.get(domainH);
+  const cached = ctx.routeCache.get(domainH);
   const cacheUsable = hotCacheTtlMs > 0 && cached !== undefined && cached.peers.size > 0;
   const cacheFresh = cacheUsable && Date.now() - cached.at < hotCacheTtlMs;
 
@@ -737,20 +351,20 @@ async function queryDomainInner(
     };
     if (!cacheFresh) {
       // 过期：后台刷新，不阻塞本次查询
-      void refreshRouteCache(node, domain, domainH, settleMs, topicWaitMs, opts.useDht ?? true);
+      void refreshRouteCache(ctx, domain, domainH, settleMs, topicWaitMs, opts.useDht ?? true);
     }
   } else {
     // 1) 等公告 与 2) DHT provider 并行进行
     const [dht, waited] = await Promise.all([
       (async () => {
-        if (opts.useDht ?? true) return await dhtProviders(node, domainH);
+        if (opts.useDht ?? true) return await dhtProviders(ctx, domainH);
         return [] as string[];
       })(),
-      waitForRoutes(node, domainH, { settleMs, budgetMs: topicWaitMs }),
+      waitForRoutes(ctx, domainH, { settleMs, budgetMs: topicWaitMs }),
     ]);
     dhtPeers = dht;
     wait = waited;
-    routePeers = [...(node.routes.get(domainH)?.keys() ?? [])];
+    routePeers = [...(ctx.routes.get(domainH)?.keys() ?? [])];
   }
 
   // 3) 候选 peer = 公告路由 ∪ DHT provider（去掉自己）
@@ -759,11 +373,11 @@ async function queryDomainInner(
   const candidates = new Set<string>();
   for (const peer of routePeers) candidates.add(peer);
   for (const peer of dhtPeers) candidates.add(peer);
-  candidates.delete(node.peerId);
+  candidates.delete(ctx.peerId);
 
   // 写入热路径缓存（仅在真正做过发现时写；缓存命中路径由后台刷新负责更新）
   if (!cacheUsable && candidates.size > 0) {
-    node.routeCache.set(domainH, {
+    ctx.routeCache.set(domainH, {
       peers: new Set(candidates),
       announceIntervalMs: wait.announceIntervalMs,
       at: Date.now(),
@@ -793,7 +407,7 @@ async function queryDomainInner(
     }
   }
   const dhtOnly = dhtPeers.filter(
-    (p) => p !== node.peerId && !routePeers.includes(p),
+    (p) => p !== ctx.peerId && !routePeers.includes(p),
   );
   if (dhtOnly.length > 0) {
     warnings.push(
@@ -826,7 +440,7 @@ async function queryDomainInner(
     v: 1,
     nonce: randomNonce(),
     domain_h: domainH,
-    embed_fp: node.localEmbedFp ?? '',
+    embed_fp: ctx.localEmbedFp ?? '',
     chunker_fp: '',
     dim: vector.length,
     k,
@@ -838,7 +452,7 @@ async function queryDomainInner(
   if (metrics) metrics.queries_sent += candidates.size;
   const results = await Promise.all(
     [...candidates].map((peer) =>
-      queryPeerWithRetry(node, peer, req, timeoutMs, metrics, opts),
+      queryPeerWithRetry(ctx, peer, req, timeoutMs, metrics, opts),
     ),
   );
 
@@ -868,7 +482,7 @@ async function queryDomainInner(
       errors.push(`peer ${outcome.peer}：${outcome.detail ?? outcome.status}`);
       continue;
     }
-    const receiptOk = await verifyReceipt(node, outcome.peer, response);
+    const receiptOk = await verifyReceipt(ctx, outcome.peer, response);
     if (receiptOk === false) {
       outcome.status = 'error';
       outcome.detail = '回执验签失败或命中集合被篡改，整份响应作废';
@@ -955,7 +569,7 @@ async function queryDomainInner(
     // 副本组来自公告的可选字段 `replica_group`；未声明 ⇒ ''（不参与集合比对）。
     replicaViews.push({
       peer: outcome.peer,
-      group: node.routes.get(domainH)?.get(outcome.peer)?.replica_group ?? '',
+      group: ctx.routes.get(domainH)?.get(outcome.peer)?.replica_group ?? '',
       ids: viewIds,
       scores: viewScores,
     });
@@ -982,7 +596,7 @@ async function queryDomainInner(
 
   // 6) 跨副本交叉比对（Phase 2，R≥2 才有意义）
   //
-  // 分数不一致 ⇒ 同 embed_fp 下同一 chunk 的余弦分必须一致 → 副本的向量/内容被改过
+  // 分数不一致 ⇒ 同 embed_fp 下同一 chunk 的余弦分必须一致 ⇒ 副本的向量/内容被改过
   //   ⇒ 记 **error**（显式失败，不许静默）。
   // 集合不一致 ⇒ 少报信号（root/chunk_count 只是自述弱承诺）⇒ 记 **warning**。
   const replica = analyzeReplicas(replicaViews);

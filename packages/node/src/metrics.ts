@@ -6,13 +6,38 @@
  * 而 §7.4 里那些 150–450ms / 6–88KB 全是**估算模型输出**。
  * 没有埋点就没有实测口径，只能继续拿估算值当结论。
  *
- * 与节点侧的 `NodeMetrics`（`node.ts`）分工：
+ * 本文件同时放两侧指标（原先 `NodeMetrics` 住在 `node.ts` 里）：
  * - `NodeMetrics`：节点视角（收到多少公告、拒了多少、收到多少查询）
  * - `ClientMetrics`：查询视角（发了多少请求、下行多少字节、各阶段耗时）
+ *
+ * 放在一起的理由：两者都是**纯计数器**，没有任何行为；
+ * 而检索服务（`search-service.ts`）需要节点计数器、服务端（`node.ts`）需要客户端计数器，
+ * 放在一个纯模块里，谁都不必反向依赖对方。
  *
  * 召回率（recall@10）**不在这里**：它需要 ground truth 命中集，
  * 属于 Phase 1 评测集的范围，不是运行时能算的量。
  */
+
+/** 节点侧累计指标（服务端视角） */
+export interface NodeMetrics {
+  adverts_sent: number;
+  adverts_received: number;
+  adverts_rejected_spoofed: number;
+  adverts_rejected_embed_mismatch: number;
+  adverts_rejected_malformed: number;
+  queries_received: number;
+  queries_rejected_embed_mismatch: number;
+  queries_rejected_domain: number;
+  queries_rejected_bad_request: number;
+  queries_failed: number;
+  /**
+   * 因**故障注入**而被人为破坏掉的请求数（仅实测模式会非 0）。
+   *
+   * 它的作用是**独立取证**：客户端侧看到「超时/失败」时，
+   * 需要有一个不依赖客户端的证据证明故障确实被注入了。
+   */
+  faults_injected: number;
+}
 
 /** 客户端侧累计指标（跨多次查询累加） */
 export interface ClientMetrics {

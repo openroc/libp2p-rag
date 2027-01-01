@@ -23,7 +23,8 @@ import type { Advert } from '../src/advert.ts';
 import { queryDomain } from '../src/client.ts';
 import { generateCorpus } from '../src/corpus_gen.ts';
 import { createClientMetrics, summarizeMetrics } from '../src/metrics.ts';
-import { RagNode, domainCid } from '../src/node.ts';
+import { RagNode } from '../src/node.ts';
+import { domainCid } from '../src/dht.ts';
 import {
   ErrorCode,
   PROTOCOL_ID,

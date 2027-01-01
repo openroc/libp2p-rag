@@ -3,7 +3,43 @@
 > **本文件是开发进度跟踪表，每完成一轮工作就更新一次。**
 > 口径基准：`docs/p2p-rag-design.md`（方案设计）与其 §8 分阶段路线。
 > 实测数字一律来自本机真实运行（真实 libp2p/TCP、真实语料），**不接受估算模型输出冒充实测**。
-> 最后更新：2027-01-02（第 26.5 轮 —— **冷发现修法落地：默认公告周期 30s → 1s**：
+> 最后更新：2027-01-02（第 30 轮 —— **分层解耦：依赖倒置 + 六层拆分**：
+> 用户要求「详细梳理代码的逻辑关系，然后做分层解耦优化」；本轮是**纯结构重构** ——
+> 协议字段、默认值、测试断言一律不动，**行为等价是硬判据**。
+> ① **梳理结论（改动前的 import 依赖图）**：`packages/core` 零第三方依赖、层次天然干净；
+> 问题全在 `packages/node` —— **最严重的一条是依赖倒置**：`client.ts` 直接
+> `import { RagNode } from './node.ts'` ⇒ **消费者（客户端）依赖了被消费者（服务端）的实现**；
+> 其余五条：`node.ts` 一个类同时管传输/公告/发现/检索业务/故障注入/语料自检；
+> `client.ts` 1130 行混了发现/传输/韧性/校验/策略/合并五类职责；
+> `replica.ts` 名不副实（混装「跨副本观测」与「fail-closed 剔除策略」）；
+> `protocol.ts` 混装 wire 编解码与域哈希（纯度尚可、风险低）；`node` 走相对路径引 core 源码。
+> ② **拆成六层**（依赖方向严格单向向下，完整图见设计文档 §4.6）：新增 `ports.ts`
+> （**只有类型**的宿主能力契约：`ClientContext` / `RouteTableView` / `RoutePeerView` / `DhtLike`）、
+> `libp2p-types.ts`（libp2p 形状）、`transport.ts`（`readMessage` + `dialSearch`）、
+> `discovery.ts`（公告 ∪ DHT 发现）、`dht.ts`（域哈希 → provider CID）、
+> `search-service.ts`（服务端检索业务规则）、`failclosed.ts`（fail-closed 策略，从 `replica.ts` 分离）；
+> `client.ts` 从 1130 行降为编排层，`node.ts` 降为适配层。
+> ③ **依赖倒置怎么落地**：端口就是 TS `interface`，依赖注入就是构造函数的普通参数 ——
+> **不引入任何第三方 DI 容器**，零第三方依赖纪律不变；
+> `RagNode` 结构上满足 `ClientContext` ⇒ **既有调用方（cli / tools / 测试）一行都不用改**。
+> ④ **端口刻意收窄**：`RouteTableView` 只读（`ReadonlyMap`），
+> `RoutePeerView` **只暴露 `announce_interval_ms` + `replica_group`** ——
+> 端口一旦退化成「整个 Advert」就等于没拆。
+> ⑤ **可验证性**（一次性脚本 `.probe/import-graph.ts`，**不进交付物**）解析全仓 import：
+> 客户端/传输/发现/端口层**不依赖 `node.ts`** ✅；纯模块零上层依赖 ✅；
+> `ports.ts` 只有类型导出 ✅；全仓内部依赖**无环** ✅；`packages/core` 无任何第三方 import ✅。
+> ⑥ **行为等价取证**：`tsc --noEmit` **0 错误**；`npm test` **126/126 全绿**（**没有新增或修改任何测试断言**）；
+> 冷发现复测（`--announce-mode code-default`，真实 `s00` 语料 / 真实 libp2p+TCP / 每组 5 trial）
+> 与第 26.5 轮基线**逐档对照**：`format_version` 1 → 1、Gate **PASS 2387ms → PASS 2229ms**、
+> `cold-start` 发现 p50 1824→1833 / p95 2387→2229ms、settled **5/5 → 5/5**、
+> `no-cache` 发现 p95 1851→1838ms、观察到的公告周期 **1000 → 1000ms**、
+> route/dht/candidates 逐档同形 ⇒ **差异在测量抖动内，行为未变**；产物 `evalset/cold-r27-refactor.json`。
+> ⑦ **仍未决的三条口径本轮刻意不碰**：capability token 错误码、T6 撤销窗口的数字与传播方式、
+> 信誉分是否进协议字段（见 §5）—— 重构不该顺手替用户定。
+> ⑧ **本轮未动**：协议层（`protocol.ts` / `advert.ts`）与 `packages/core` 保持原样；
+> 「`node` 走相对路径引 core 源码」这条也未动（改它会牵动 `core` 的零依赖边界与打包方式，超出本轮范围）。
+>
+> 上一轮（第 26.5 轮 —— **冷发现修法落地：默认公告周期 30s → 1s**：
 > 用户拍板「① 公告周期默认降到 1s（冷 Gate 转 PASS）」，第 26 轮悬置的冷发现矛盾就此闭环。
 > ① **默认公告周期写进代码**（不只是写文档）：
 > `packages/node/src/advert.ts` 新增 `DEFAULT_NODE_ANNOUNCE_INTERVAL_MS = 1_000`（节点自身默认），
@@ -252,6 +288,19 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 投毒项进入 top-10 比例 = **0.000% / 0.000% / 0.000%**（text / vector / forge，`full` 模式），
 三档召回 97.40% / 97.38% / 97.50%（相对干净基线 Δ = −0.10pp / −0.12pp / 0.00pp），
 **投毒抵抗 Gate 判定 PASS**（上一轮 fail-open 口径为 0.000% / 3.888% / 16.205%，Gate FAIL）。
+**第 30 轮把代码结构拆成了六层**（用户要求「详细梳理代码的逻辑关系，然后做分层解耦优化」，
+见 §4「第 30 轮」与设计文档 §4.6）：改动前 `packages/node` 只有两个大文件，
+且 **`client.ts` 直接 import `node.ts`** ⇒ **消费者（客户端）依赖了被消费者（服务端）的实现**；
+现在拆成 **L6 编排（`client.ts`）/ L5 适配（`node.ts`、`transport.ts`、`discovery.ts`、
+`search-service.ts`、`dht.ts`）/ L4 端口（`ports.ts`、`libp2p-types.ts`）/
+L3 策略（`failclosed.ts`、`resilience.ts`）/ L2 协议（`protocol.ts`、`advert.ts`、`merkle.ts`）/
+L1 观测（`metrics.ts`、`replica.ts`）/ L0 纯函数核（`packages/core`）**，
+依赖方向严格单向向下、**全仓内部依赖无环**；
+**不引入任何第三方 DI 容器**（端口 = TS `interface`，DI = 构造函数普通参数）。
+**本轮是纯结构重构**：协议字段、默认值、测试断言一律不动 ——
+`tsc --noEmit` 0 错误、`npm test` **126/126 全绿**（无新增/修改断言），
+冷发现复测与第 26.5 轮基线**逐档一致**（Gate PASS 2387 → 2229ms，settled 5/5 → 5/5）。
+**capability token / T6 撤销窗口 / 信誉分进协议字段这三条口径仍未决，本轮刻意不碰**。
 
 ---
 
@@ -273,6 +322,7 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 | **P1 客户端韧性开关「启用后」的实测（第 28 轮）** | ✅ 完成 | `tools/resilience-bench.ts` + `evalset/resilience-bench.json` + 设计文档 §7.3.3 | 真实 libp2p+TCP + 真实 `s00` 语料（78,476 chunk × 512 维，`embed_fp=7185f2b7763eacd3`）六场景：重试把「首次失败」从 0/5 救到 5/5（`maxRetries=1`）；恒超时下重试只放大成本（p95 957→1848→3056ms）；显式拒答**不重试**（`retries_total=0`）；不限流 **0/8 应答** ⇒ 限流 **8/8**（p95 1486→1506ms）；合并把上游请求 8 → 1（8/8 应答）；缓存陈旧命中**零错误**掩盖上游故障 ⇒ **代价须写进 SLA**；根因 = 服务端 CPU 同步全表扫描排队（**不是网络问题**）；**无协议格式变更、无默认值变更**（开关默认仍全关） |
 | **P1 韧性开关「推荐默认值」定案 + 跨进程口径回归（第 29 轮）** | ✅ 完成 | `packages/node/src/resilience.ts`（5 个 `DEFAULT_*` 常量）+ `packages/node/test/resilience.test.ts`（新增 4 条默认口径回归）+ `tools/eval-p2p.ts`（新增 `--resilience off\|default`）+ `evalset/result-r29-resilience-{off,default}.json` + 设计文档 §7.3.4 | 默认值**写进代码**：`maxRetries=1` / `maxConcurrentPerPeer=1` / `minIntervalPerPeerMs=0` / `resultCacheTtlMs=0` / `coalesce=true`，每个数字都对应第 28 轮实测（重试 1 = 救回拐点；并发上限 1 = 0/8 ⇒ 8/8；间隔 0 = 并发上限已串行化且**未实测故不给数字**；缓存关 = 陈旧命中掩盖故障；合并开 = 只作用在途请求、**无陈旧代价**）。**这是测量口径变更** ⇒ 跨进程复测（真实 8 进程 / 520 条 / 8 域 / 三档响应模式，**同一份新代码**、只差这五个开关）确认新旧口径**热 p95 195→191ms、召回两边 97.50%、下行字节 full 159.1KB / snippet 92.1KB / idscore 21.5KB 逐档一致** ⇒ **既有 Gate 线不受影响**；旧口径基线靠 `--resilience off` 显式钉死（**不能靠「不传开关」拿旧基线**）；`tools/resilience-bench.ts` 的关闭基线全部显式钉死（`OFF_BASELINE`）保住对照能力；回归 **123/123**（119 → 123）；**无协议格式变更** |
 | **P1 默认公告周期 30s → 1s（第 26.5 轮）** | ✅ 完成 | `packages/node/src/advert.ts`（`DEFAULT_NODE_ANNOUNCE_INTERVAL_MS=1_000` + `LEGACY_ANNOUNCE_INTERVAL_FALLBACK_MS=30_000`）+ `packages/node/src/node.ts` + `packages/node/src/cli.ts` + `packages/node/test/announce-default.test.ts`（3 条）+ `tools/cold-discovery.ts`（`--announce-mode`）+ 设计文档 §7.3.5 | 默认公告周期**写进代码**（库 API 与 CLI 同一常量）；**协议层兜底值另立且保持 30s**（老公告回落值决定等待窗口，必须保守取大）；**无协议格式变更**；冷启动 p95 **3044ms（FAIL）→ 2387ms（PASS）**（settled 0/5 → 5/5、零候选硬失败 → 5/5 应答）；代价实测 **740 B → 23.6KB 每分钟每节点**（≈1.0GB/月/节点，不含 mesh 转发放大）；回归 **126/126** |
+| **代码分层解耦（第 30 轮）** | ✅ 完成 | `packages/node/src/{ports,libp2p-types,client-types,transport,discovery,dht,search-service,failclosed}.ts`（新增 8 个）+ `{client,node,replica,metrics}.ts`（改写）+ 设计文档 §4.6 | **依赖倒置**：`client.ts` 不再 import `node.ts`，只认 `ports.ts` 的 `ClientContext`（`RagNode` 结构上满足 ⇒ 调用方零改动）；**六层单向依赖、全仓无环**；`failclosed.ts` 从 `replica.ts` 分离（观测 vs 策略）；`search-service.ts` 承接服务端业务规则（签名用 `signDigest` 回调注入）；**不引入任何第三方 DI 容器**；**纯结构重构**（协议/默认值/测试断言全不动）；`tsc` 0 错误、回归 **126/126**、冷发现逐档一致（PASS 2387→2229ms） |
 | P1 超时/降级/重试 | ✅ 完成（降级部分） | `client.ts` `degraded` 字段 + 评测器 `unreachable_domains` | 降级**召回损失**已于 P2-2 实测（Gate PASS） |
 | **P2-1 复制 R≥2 + 跨副本交叉比对** | ✅ 完成 | `packages/node/src/replica.ts` + `test/replica.test.ts`（8 条）+ `tools/replica-demo.ts`（真实语料实跑） | 副本组标识 / 分数冲突 / 集合分歧 / 降级标记；真实 s00 分片 78,476 chunk × R=2 验证通过 |
 | P2-1 复制语料工具 | ✅ 完成 | `tools/replicate-corpus.ts` | link/copy 两种模式，chunk_id 不变；已产出 `corpus/shards-r2/{r0,r1}/{s00,s01}`（硬链接，零拷贝） |
@@ -341,7 +391,7 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 
 | 项 | 命令 | 期望 | 最近结果 |
 |---|---|---|---|
-| TS 全量 | `npm test` | 61/61 → 第 12 轮后 70/70 → 第 13 轮后 75/75 → 第 18 轮 89/89 → 第 19 轮 99/99 → 第 27 轮 114/114 → 第 28 轮 119/119 → 第 29 轮 123/123 → **第 26.5 轮 126/126** | ✅ **126/126** |
+| TS 全量 | `npm test` | 61/61 → 第 12 轮后 70/70 → 第 13 轮后 75/75 → 第 18 轮 89/89 → 第 19 轮 99/99 → 第 27 轮 114/114 → 第 28 轮 119/119 → 第 29 轮 123/123 → **第 26.5 轮 126/126** → **第 30 轮 126/126（重构后不变）** | ✅ **126/126** |
 | Python 契约 | `.venv/Scripts/python.exe tools/py-contract/test_contract.py` | 9/9 OK | ✅ |
 | 类型检查 | `npx tsc --noEmit` | 0 错误 | ✅ |
 | 跨进程取证 | `node tools/two-process-check.ts` | 全部检查通过 | ✅ |
@@ -349,6 +399,120 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 ---
 
 ## 4. 轮次记录
+
+### 第 30 轮 — 分层解耦：依赖倒置 + 六层拆分
+
+**用户指令**：「详细梳理代码的逻辑关系, 然后做分层解耦优化.」
+
+**性质**：**纯结构重构**。协议字段、默认值、测试断言一律不动 ⇒ **行为等价是硬判据**。
+
+#### 4.1 梳理结论（改动前的 import 依赖图）
+
+`packages/core`（零第三方依赖、无 package.json）层次天然干净：
+`contract.ts` ← `chunking.ts` / `shard.ts` / `types.ts`；`index.ts`（Corpus + loadCorpus）；
+`recall.ts` / `chunk_dump.ts` / `cli.ts`。**本轮未动 core**。
+
+问题全在 `packages/node`。改动前的依赖图（实测自源文件）：
+
+```
+client.ts ──import──▶ node.ts          ← D1 依赖方向倒置（最严重）
+node.ts   ──▶ protocol / advert / merkle / metrics / resilience
+client.ts ──▶ protocol / metrics / resilience / replica / node
+```
+
+| 编号 | 耦合点 | 症状 | 本轮改法 |
+|---|---|---|---|
+| **D1** | `client.ts` import `node.ts`（`RagNode`/`domainCid`/`readMessage`） | **消费者依赖了被消费者的实现**；客户端在编译期绑死「服务端是哪个类」；想复用客户端逻辑必须拖上整个 libp2p 服务端 | 新增 `ports.ts`（**只有类型**的 `ClientContext`），`node.ts` 实现它、`client.ts` 只认它 |
+| **D2** | `node.ts` 一个类同时承担传输/公告平面/发现平面/检索业务/故障注入/语料自检 | 业务规则随设计口径演进、接线随 libp2p 版本演进，混在一起改一边波及另一边 | 业务规则 → `search-service.ts`；传输原语 → `transport.ts`；CID 映射 → `dht.ts`；`node.ts` 降为适配层 |
+| **D3** | `client.ts` 1130 行混了发现/传输/韧性/校验/策略/合并五类职责 | 任何一处改动牵连整条链路 | 发现 → `discovery.ts`；传输 → `transport.ts`；`client.ts` 只留编排 |
+| **D4** | `replica.ts` 名不副实：混装「跨副本观测」与「fail-closed 剔除策略」 | 纯观测模块被策略反向依赖；改剔除规则会顺手动到分析代码 | 拆成 `replica.ts`（观测）+ `failclosed.ts`（策略），依赖方向 **failclosed → replica**（单向） |
+| **D5** | `protocol.ts` 混装 wire 编解码 + 域哈希/topic + snippet + 请求校验 | 纯度尚可、风险低 | **本轮不动**（拆分收益低于回归风险） |
+| **D6** | `node` 通过相对路径 `../../core/src/*` 引 core 源码 | 未走包名解析 | **本轮不动**（改它会牵动 `core` 的零依赖边界与打包方式，超出本轮范围；见 §6 新增候选） |
+
+#### 4.2 拆完之后的层次（依赖方向严格单向向下）
+
+```
+L6 编排    client.ts (+ cli.ts / tools/*)
+L5 适配    node.ts · search-service.ts · transport.ts · discovery.ts · dht.ts
+L4 端口    ports.ts · libp2p-types.ts          ← 只有类型，零实现
+L3 策略    failclosed.ts · resilience.ts
+L2 协议    protocol.ts · advert.ts · merkle.ts
+L1 观测    metrics.ts · replica.ts
+L0 纯函数核 packages/core
+```
+
+关键设计点：
+
+- **端口层是核心**：`ports.ts` 声明客户端真正需要的宿主能力 ——
+  `ClientContext`（peerId / localEmbedFp / requestTimeoutMs / routes / routeCache /
+  resilience / dht / libp2p / subscribeDomain / log）、
+  `RouteTableView.get(domainH)`（**只读** `ReadonlyMap`）、
+  `RoutePeerView`（**只暴露 `announce_interval_ms` + `replica_group`**）、
+  `DhtLike.findProviders(cid)`。
+  **端口刻意收窄**：一旦 `RoutePeerView` 退化成「整个 `Advert`」，这次拆分就等于没做。
+- **依赖倒置的最小形态**：端口 = TS `interface`，DI = 构造函数普通参数 ——
+  **不引入任何第三方 DI 容器**，零第三方依赖纪律不变。
+  `RagNode` 结构上满足 `ClientContext` ⇒ **既有调用方（`cli.ts` / `tools/*` / 全部测试）一行都不用改**。
+- **公共类型放在 `client-types.ts`**：传输层与编排层都要用
+  （`QueryHit` / `PeerOutcome` / `QueryDiscovery` / `QueryResult` / `QueryOptions`），
+  若定义在 `client.ts` 会形成 `transport → client → transport` 的环。
+  `client.ts` 用 `export type { … } from './client-types.ts'` **原样再导出** ⇒ 对外 API 不变。
+- **签名能力用回调注入**：`search-service.ts` 需要签回执，但私钥属适配层 ⇒
+  `SearchServiceDeps.signDigest(digest) => Promise<string>`，由 `node.ts` 注入。
+- **`NodeMetrics` 移到 `metrics.ts`**：两侧指标都是纯计数器，放一起谁都不必反向依赖对方。
+
+#### 4.3 可验证性（一次性脚本 `.probe/import-graph.ts`，**不进交付物**）
+
+解析全仓 `import` / `export … from`，**五条断言全绿**：
+
+| 断言 | 结果 |
+|---|---|
+| 客户端/传输/发现/端口层**不依赖** `node.ts` | ✅ |
+| 纯模块（replica/failclosed/resilience/protocol/advert/merkle/metrics/dht）**零上层依赖** | ✅ |
+| `ports.ts` **只有类型导出**（无值导出） | ✅ |
+| 全仓内部依赖**无环** | ✅ |
+| `packages/core` **无任何第三方 import**（只用 `node:*` 内置） | ✅ |
+
+#### 4.4 行为等价取证
+
+| 检查 | 结果 |
+|---|---|
+| `npx tsc --noEmit` | **0 错误** |
+| `npm test` | **126/126 全绿**（**没有新增或修改任何测试断言**；126/126 是第 26.5 轮之后的结果，本轮维持不变） |
+| 冷发现复测（`--announce-mode code-default`，真实 `s00` 语料 / 真实 libp2p+TCP / 每组 5 trial / 预算 3s / 静默下限 1.5s） | 见下表 |
+
+冷发现逐档对照（第 26.5 轮基线 `evalset/cold-r26-5-code-default.json` vs 本轮 `evalset/cold-r27-refactor.json`）：
+
+| 档 | 指标 | 基线（第 26.5 轮） | 本轮（第 30 轮） | 判定 |
+|---|---|---|---|---|
+| — | `format_version` | 1 | 1 | 一致 |
+| — | Gate | **PASS**（p95 2387ms） | **PASS**（p95 **2229**ms） | 一致（余量 771ms） |
+| `cold-start` | settled | **5/5** | **5/5** | 一致 |
+| `cold-start` | 发现 p50 / p95 | 1824 / 2387ms | **1833 / 2229ms** | 抖动内 |
+| `cold-start` | 总耗时 p95 | 2578ms | **2404ms** | 抖动内 |
+| `no-cache` | 发现 p50 / p95 | 1528 / 1851ms | **1526 / 1838ms** | 抖动内 |
+| — | 观察到的公告周期 | 1000ms（5/5） | **1000ms（5/5）** | 一致 |
+| — | route / dht / candidates | 逐档同形 | **逐档同形** | 一致 |
+
+⇒ **差异全部落在测量抖动内（≤ 7%），行为未变。**
+
+#### 4.5 本轮刻意不碰的东西
+
+- **协议层**（`protocol.ts` / `advert.ts`）与 **`packages/core`**：原样保留。
+- **D5 / D6 两条耦合点**：见 §4.1 表格的「本轮不动」列。
+- **仍未决的三条口径**（capability token 错误码、T6 撤销窗口的数字与传播方式、
+  信誉分是否进协议字段，见 §5）：**重构不该顺手替用户定**。
+
+#### 4.6 改动清单
+
+**新增 8 个文件**：`ports.ts` · `libp2p-types.ts` · `client-types.ts` · `transport.ts` ·
+`discovery.ts` · `dht.ts` · `search-service.ts` · `failclosed.ts`
+**改写 4 个文件**：`client.ts`（1130 行 → 编排层）· `node.ts`（降为适配层）·
+`replica.ts`（只留观测）· `metrics.ts`（并入 `NodeMetrics`）
+**导入点更新**：`cli.ts`（`DEFAULT_SELF_MATCH_THRESHOLD` 改从 `./failclosed.ts` 导入）·
+`test/e2e.test.ts`（`domainCid` 改从 `../src/dht.ts` 导入）·
+`test/fail-closed.test.ts`（`selectFailClosed` 等改从 `../src/failclosed.ts` 导入）
+**文档**：设计文档新增 §4.6（分层图 + 依赖方向 + 端口表 + 可验证性）
 
 ### 第 26.5 轮 — 冷发现修法落地：默认公告周期 30s → 1s
 

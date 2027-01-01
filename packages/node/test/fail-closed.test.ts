@@ -37,12 +37,8 @@ import { queryDomain } from '../src/client.ts';
 import { generateCorpus } from '../src/corpus_gen.ts';
 import { RagNode } from '../src/node.ts';
 import { domainHash } from '../src/protocol.ts';
-import {
-  DEFAULT_SELF_MATCH_THRESHOLD,
-  analyzeReplicas,
-  emptyReplicaAnalysis,
-  selectFailClosed,
-} from '../src/replica.ts';
+import { analyzeReplicas, emptyReplicaAnalysis } from '../src/replica.ts';
+import { DEFAULT_SELF_MATCH_THRESHOLD, selectFailClosed } from '../src/failclosed.ts';
 
 const DIM = 64;
 const CHUNKS = 40;
