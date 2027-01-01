@@ -248,6 +248,10 @@ export interface QueryOptions {
    * 默认值从「不限」改成 1 的依据（第 28 轮实测）：服务端是 **CPU 同步全表扫描**
    * （单次查询 p50 187ms）⇒ 8 并发打同一个 peer 时不限流 **0/8 全部超时**，
    * 限流=1 ⇒ **8/8 应答**且 p95 几乎不变（1486 → 1506ms）。
+   *
+   * ⚠️ 限流队列上限是 64（`DEFAULT_RATE_LIMIT_QUEUE`）：**默认开启限流后，
+   * 单个 peer 的等待请求超过 64 个就会抛 `RateLimitError`** ⇒ 该 peer 计 `status: 'error'`
+   * （**显式失败**，不静默丢请求）。这是默认路径上的显式失败模式，不是静默降级。
    */
   maxConcurrentPerPeer?: number;
   /** 同一 peer 两次请求的最小间隔（毫秒，**第 29 轮定案：默认 0 = 不限**） */

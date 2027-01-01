@@ -273,6 +273,9 @@ node tools/poison-report.ts --baseline evalset/result-r2-alive-failclosed.json \
 
 **`format_version` 变更史**（数字不可跨版本比较）：
 
+> 第 29 轮新增的 `config.resilience` 是**附加字段**（纯增、不改既有字段语义），
+> **`format_version` 仍是 v9 不变**；旧结果文件没有这个字段 ⇒ 读的时候按「缺省 = 未标注口径」处理，不要当成 `default`。
+
 | 版本 | 引入 |
 |---|---|
 | v3 | 副本拓扑 + 杀副本 |
