@@ -15,6 +15,7 @@
 
 import { peerIdFromString } from '@libp2p/peer-id';
 import type { PeerId } from '@libp2p/interface';
+import { createHash } from 'node:crypto';
 
 import { chunkId } from '../../core/src/contract.ts';
 import { domainCid, type RagNode } from './node.ts';
@@ -34,6 +35,14 @@ import type { ClientMetrics } from './metrics.ts';
 import { analyzeReplicas, emptyReplicaAnalysis, isReplicaConfirmed, selectFailClosed } from './replica.ts';
 import type { PeerReplicaView, ReplicaAnalysis, FilteredHit, RescoredHit } from './replica.ts';
 import { DEFAULT_SELF_MATCH_THRESHOLD } from './replica.ts';
+import {
+  DEFAULT_RATE_LIMIT_QUEUE,
+  DEFAULT_RETRY_BASE_DELAY_MS,
+  DEFAULT_RETRY_MAX_DELAY_MS,
+  RateLimitError,
+  isRetryableStatus,
+  runWithRetry,
+} from './resilience.ts';
 
 export interface QueryHit {
   chunk_id: string;
@@ -206,6 +215,44 @@ export interface QueryOptions {
    * 需要时应显式打开。
    */
   failClosedOnDivergence?: boolean;
+  /**
+   * 失败重试次数（默认 0 = 不重试）。
+   *
+   * 只对 `timeout` / `error` 重试；`rejected`（带错误码的显式拒答）是**确定答案**，
+   * 重试它只会把同一个错误再问一遍并放大负载。
+   *
+   * 默认 0 是刻意的：既有 Gate 数字是在「不重试」口径下测的，
+   * 打开重试会改变延迟与负载口径，必须显式开启。
+   */
+  maxRetries?: number;
+  /** 重试退避基数（毫秒）；第 n 次重试等待 base * 2^(n-1) */
+  retryBaseDelayMs?: number;
+  /** 重试退避上限（毫秒） */
+  retryMaxDelayMs?: number;
+  /**
+   * 每个 peer 允许的并发请求数（默认 0 = 不限）。
+   *
+   * 限流是**保护 peer**：本机多查询并发压垮对方 ⇒ 全盘超时。
+   * 队列满时显式报错（RateLimitError → 计入该 peer 的 error），
+   * 不静默丢请求（静默丢请求会制造「无人应答」的错误结论）。
+   */
+  maxConcurrentPerPeer?: number;
+  /** 同一 peer 两次请求的最小间隔（毫秒，默认 0 = 不限） */
+  minIntervalPerPeerMs?: number;
+  /**
+   * 结果缓存 TTL（毫秒，默认 0 = 关闭）。
+   *
+   * 只缓存**成功**的结果；失败/无人应答的结果不入缓存
+   * （否则一次网络故障会被固化成整个 TTL 窗口的「查不到内容」）。
+   */
+  resultCacheTtlMs?: number;
+  /**
+   * 是否合并同一语义下的**并发**查询（默认 false）。
+   *
+   * 合并 = 共享同一个在途 promise，后到的查询不额外发请求。
+   * 与结果缓存的区别：缓存跨请求复用（TTL），合并只作用于在途请求。
+   */
+  coalesce?: boolean;
 }
 
 /** 热路径路由缓存默认有效期（毫秒） */
@@ -369,6 +416,87 @@ async function queryPeer(
 }
 
 /**
+ * 向单个 peer 发查询，带**每 peer 限流**与**失败重试**。
+ *
+ * 顺序：限流许可 → 单次请求 → 必要时重试。
+ * - 限流只在 `maxConcurrentPerPeer > 0` 或 `minIntervalPerPeerMs > 0` 时启用；
+ * - 队列满 ⇒ 抛 `RateLimitError`，这里捕获成该 peer 的 `error` 结局
+ *   （**显式失败**，不静默丢请求）；
+ * - 重试只对 `timeout` / `error` 生效：`rejected` 是确定答案，重试无意义。
+ *
+ * 指标口径：**重试不重复计入 `queries_sent`** —— `queries_sent` 仍等于
+ * 候选 peer 数，保证 `ok+rejected+timeout+error == queries_sent` 这条不变量；
+ * 重试次数单独记在 `retries_total`。
+ */
+async function queryPeerWithRetry(
+  node: RagNode,
+  peerId: string,
+  req: SearchRequest,
+  timeoutMs: number,
+  metrics: ClientMetrics | undefined,
+  opts: QueryOptions,
+): Promise<{ response?: SearchResponse; outcome: PeerOutcome }> {
+  const maxConcurrent = opts.maxConcurrentPerPeer ?? 0;
+  const minInterval = opts.minIntervalPerPeerMs ?? 0;
+  const useLimiter = maxConcurrent > 0 || minInterval > 0;
+
+  const attempt = async (): Promise<{
+    response?: SearchResponse;
+    outcome: PeerOutcome;
+  }> => {
+    let release: (() => void) | null = null;
+    try {
+      if (useLimiter) {
+        const permit = await node.resilience.limiter.acquire(peerId, {
+          maxConcurrent,
+          minIntervalMs: minInterval,
+          maxQueue: DEFAULT_RATE_LIMIT_QUEUE,
+        });
+        release = permit.release;
+        if (permit.waited && metrics) metrics.rate_limit_waits += 1;
+      }
+      return await queryPeer(node, peerId, req, timeoutMs, metrics);
+    } catch (err) {
+      // 限流队列满等「显式失败」：必须能被上层报出来
+      const detail =
+        err instanceof RateLimitError
+          ? err.message
+          : `请求失败：${(err as Error).message}`;
+      return {
+        outcome: {
+          peer: peerId,
+          status: 'error',
+          hits: 0,
+          dropped_tampered: 0,
+          detail,
+        },
+      };
+    } finally {
+      if (release) release();
+    }
+  };
+
+  const maxRetries = opts.maxRetries ?? 0;
+  if (maxRetries <= 0) return await attempt();
+
+  const { value } = await runWithRetry(
+    async () => {
+      const r = await attempt();
+      return { value: r, retryable: isRetryableStatus(r.outcome.status) };
+    },
+    {
+      maxRetries,
+      baseDelayMs: opts.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS,
+      maxDelayMs: opts.retryMaxDelayMs ?? DEFAULT_RETRY_MAX_DELAY_MS,
+      onRetry: () => {
+        if (metrics) metrics.retries_total += 1;
+      },
+    },
+  );
+  return value;
+}
+
+/**
  * 后台刷新某个域的路由缓存（过期时触发，不阻塞正在进行的查询）。
  *
  * 失败只记日志：后台刷新失败不影响本次查询的正确性，
@@ -423,9 +551,123 @@ async function verifyReceipt(
 }
 
 /**
- * 查询一个域：扇出 → 合并 → 去重 → 校验。
+ * 查询向量指纹（用于结果缓存 / 请求合并的 key）。
+ *
+ * 用 sha256(Float64 字节) 而不是字符串拼接：512 维浮点拼字符串既慢又会
+ * 引入分隔符歧义。
+ */
+function vectorFingerprint(vector: number[]): string {
+  const bytes = Buffer.from(new Float64Array(vector).buffer);
+  return createHash('sha256').update(bytes).digest('hex').slice(0, 32);
+}
+
+/**
+ * 韧性层的缓存 / 合并 key。
+ *
+ * 必须覆盖**全部影响结果的语义项**：域、向量、k、响应模式、超时、发现预算、
+ * fail-closed 各项开关、嵌入指纹，以及韧性自身的开关
+ * （重试/限流参数不同 ⇒ 结果口径也不同，不能互相污染）。
+ *
+ * 少一项的后果：两种口径的结果混在一起 —— 例如把 `snippet` 模式的缓存
+ * 当成 `full` 模式的返回（内容级校验被静默跳过），这是不可接受的。
+ */
+function resilienceKey(
+  node: RagNode,
+  domain: string,
+  vector: number[],
+  k: number,
+  opts: QueryOptions,
+): string {
+  const h = createHash('sha256');
+  const parts: string[] = [
+    `domain=${domain}`,
+    `k=${k}`,
+    `mode=${opts.responseMode ?? DEFAULT_RESPONSE_MODE}`,
+    `timeout=${opts.timeoutMs ?? node.requestTimeoutMs}`,
+    `topicWait=${opts.topicWaitMs ?? 3_000}`,
+    `settle=${opts.settleMs ?? DEFAULT_SETTLE_MS}`,
+    `failClosed=${String(opts.failClosed ?? true)}`,
+    `selfMatch=${String(opts.selfMatchThreshold ?? DEFAULT_SELF_MATCH_THRESHOLD)}`,
+    `divergence=${String(opts.failClosedOnDivergence ?? false)}`,
+    `dht=${String(opts.useDht ?? true)}`,
+    `hotCache=${String(opts.hotCacheTtlMs ?? DEFAULT_HOT_CACHE_TTL_MS)}`,
+    `maxRetries=${opts.maxRetries ?? 0}`,
+    `retryBase=${opts.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS}`,
+    `retryMax=${opts.retryMaxDelayMs ?? DEFAULT_RETRY_MAX_DELAY_MS}`,
+    `maxConc=${opts.maxConcurrentPerPeer ?? 0}`,
+    `minInterval=${opts.minIntervalPerPeerMs ?? 0}`,
+    `cacheTtl=${opts.resultCacheTtlMs ?? 0}`,
+    `embedFp=${node.localEmbedFp ?? ''}`,
+    `vec=${vectorFingerprint(vector)}`,
+  ];
+  h.update(parts.join('\u0000'));
+  return h.digest('hex');
+}
+
+/** 复制查询结果（缓存里存的是快照，返回时再复制一份，避免调用方改到缓存） */
+function cloneResult(r: QueryResult): QueryResult {
+  if (typeof structuredClone === 'function') return structuredClone(r);
+  return JSON.parse(JSON.stringify(r)) as QueryResult;
+}
+
+/**
+ * 查询一个域（外层）：结果缓存 → 请求合并 → 内层实现。
+ *
+ * 外层存在的意义是**在打网络之前**先做两件事：
+ * - 结果缓存命中 ⇒ 直接返回，连发现阶段都不付；
+ * - 同 key 的并发查询合并 ⇒ 只有第一个真正发请求，其余搭车。
+ *
+ * 两者默认关闭（`resultCacheTtlMs = 0`、`coalesce = false`），
+ * 以免改变既有 Gate 数字的测量口径。
  */
 export async function queryDomain(
+  node: RagNode,
+  domain: string,
+  vector: number[],
+  k = 10,
+  opts: QueryOptions = {},
+): Promise<QueryResult> {
+  const metrics = opts.metrics;
+  const resultCacheTtlMs = opts.resultCacheTtlMs ?? 0;
+  const key = resilienceKey(node, domain, vector, k, opts);
+
+  if (resultCacheTtlMs > 0) {
+    const cached = node.resilience.resultCache.get<QueryResult>(key);
+    if (cached !== undefined) {
+      if (metrics) metrics.result_cache_hits += 1;
+      return cloneResult(cached);
+    }
+  }
+
+  const run = async (): Promise<QueryResult> =>
+    await queryDomainInner(node, domain, vector, k, opts);
+
+  let result: QueryResult;
+  let coalesced = false;
+  if (opts.coalesce) {
+    const c = await node.resilience.coalescer.run<QueryResult>(key, run);
+    coalesced = c.coalesced;
+    result = c.value;
+  } else {
+    result = await run();
+  }
+
+  if (coalesced && metrics) {
+    metrics.requests_coalesced += 1;
+  }
+
+  // 只缓存**成功**的结果：失败/无人应答入缓存会把一次网络故障
+  // 固化成整个 TTL 窗口的「查不到内容」。
+  if (resultCacheTtlMs > 0 && !coalesced && !result.unanswered) {
+    node.resilience.resultCache.set(key, cloneResult(result), resultCacheTtlMs);
+  }
+  return result;
+}
+
+/**
+ * 查询一个域（内层）：扇出 → 合并 → 去重 → 校验。
+ */
+async function queryDomainInner(
   node: RagNode,
   domain: string,
   vector: number[],
@@ -550,7 +792,7 @@ export async function queryDomain(
     };
   }
 
-  // 4) 并行扇出
+  // 4) 并行扇出（每个 peer 走「限流 → 单次请求 → 必要时重试」）
   const responseMode = opts.responseMode ?? DEFAULT_RESPONSE_MODE;
   const req: SearchRequest = {
     v: 1,
@@ -567,7 +809,9 @@ export async function queryDomain(
 
   if (metrics) metrics.queries_sent += candidates.size;
   const results = await Promise.all(
-    [...candidates].map((peer) => queryPeer(node, peer, req, timeoutMs, metrics)),
+    [...candidates].map((peer) =>
+      queryPeerWithRetry(node, peer, req, timeoutMs, metrics, opts),
+    ),
   );
 
   // 5) 合并 + 去重 + 校验

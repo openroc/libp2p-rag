@@ -36,6 +36,19 @@ export interface ClientMetrics {
   query_latencies_ms: number[];
   /** 每次查询的发现阶段耗时样本（毫秒） */
   discovery_latencies_ms: number[];
+  /**
+   * 因失败（超时 / 通信错误）而重试的次数。
+   *
+   * 重试**不**重复计入 `queries_sent`：一个候选 peer 无论试几次都只算一次请求，
+   * 这样 `ok+rejected+timeout+error == queries_sent` 这条不变量才成立。
+   */
+  retries_total: number;
+  /** 因每 peer 并发上限 / 最小间隔而等待的次数 */
+  rate_limit_waits: number;
+  /** 被合并到同 key 在途请求上的查询次数（自己没发请求） */
+  requests_coalesced: number;
+  /** 命中结果缓存的查询次数（自己没发请求） */
+  result_cache_hits: number;
 }
 
 /** 指标汇总（用于 CLI 打印与测试断言） */
@@ -54,6 +67,10 @@ export interface MetricsSummary {
   query_latency_p95: number | null;
   query_latency_max: number | null;
   discovery_latency_p95: number | null;
+  retries_total: number;
+  rate_limit_waits: number;
+  requests_coalesced: number;
+  result_cache_hits: number;
 }
 
 /** 新建一个空的指标累加器 */
@@ -69,6 +86,10 @@ export function createClientMetrics(): ClientMetrics {
     peer_latencies_ms: [],
     query_latencies_ms: [],
     discovery_latencies_ms: [],
+    retries_total: 0,
+    rate_limit_waits: 0,
+    requests_coalesced: 0,
+    result_cache_hits: 0,
   };
 }
 
@@ -114,6 +135,10 @@ export function summarizeMetrics(m: ClientMetrics): MetricsSummary {
     query_latency_p95: percentile(m.query_latencies_ms, 95),
     query_latency_max: maxOf(m.query_latencies_ms),
     discovery_latency_p95: percentile(m.discovery_latencies_ms, 95),
+    retries_total: m.retries_total,
+    rate_limit_waits: m.rate_limit_waits,
+    requests_coalesced: m.requests_coalesced,
+    result_cache_hits: m.result_cache_hits,
   };
 }
 
@@ -132,5 +157,9 @@ export function formatMetrics(s: MetricsSummary): string {
     `peer_p95=${ms(s.peer_latency_p95)}`,
     `query_p95=${ms(s.query_latency_p95)}`,
     `discovery_p95=${ms(s.discovery_latency_p95)}`,
+    `retries=${s.retries_total}`,
+    `rate_limit_waits=${s.rate_limit_waits}`,
+    `coalesced=${s.requests_coalesced}`,
+    `cache_hits=${s.result_cache_hits}`,
   ].join(' ');
 }

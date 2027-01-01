@@ -786,6 +786,24 @@ Python 契约 9/9；`two-process-check` 全部通过；
     （公告周期 1s ⇒ 实测 1960ms；公告周期 30s ⇒ 实测 30008–40052ms），
     默认配置（公告 30s / 发现预算 3s）下 **5/5 零候选硬失败**。
 - **高 QPS 扇出打爆上游**：必须加请求合并、结果缓存、每 peer 限流。
+  - **已落地（第 27 轮）**：`packages/node/src/resilience.ts`（纯逻辑 + 可注入时钟，可单测）——
+    ① **重试** `runWithRetry`（指数退避 `base × 2^(n-1)`，单次上限 `maxDelayMs`）：
+    只对 `timeout` / `error` 生效；**`rejected`（带错误码的显式拒答）是确定答案，不重试**
+    （重试它只会把同一个错误再问一遍并放大负载）。
+    ② **每 peer 限流** `PeerLimiter`：每 peer 并发上限 + 最小请求间隔；
+    等待队列满 ⇒ 抛 `RateLimitError` 并计入该 peer 的 `error`
+    （**显式失败，不静默丢请求** —— 静默丢请求会制造「无人应答」的错误结论）。
+    ③ **请求合并** `RequestCoalescer`（同 key 的并发查询共享同一个在途 promise）
+    与 **结果缓存** `ResultCache`（TTL，**只缓存成功结果**，失败/无人应答不入缓存，
+    否则一次网络故障会被固化成整个 TTL 窗口的「查不到内容」）。
+    韧性状态挂在**节点**上（`RagNode.resilience`），才能跨查询共享（合并要能搭同一趟车、缓存要能复用同一份结果）。
+  - **口径纪律**：四个开关**默认全部关闭**（重试 0 次 / 不限流 / 不合并 / 不缓存）
+    ⇒ 既有 Gate 数字的测量口径不变；开启后
+    `ok+rejected+timeout+error == queries_sent` 这条不变量**仍成立**
+    （重试单独记 `retries_total`，不重复计入 `queries_sent`）。
+    缓存 / 合并的 key 覆盖**全部语义项**（域、向量指纹、k、响应模式、超时、发现预算、
+    fail-closed 各项开关、嵌入指纹、韧性开关）⇒ 不同口径的结果不会互相污染
+    （例如把 `snippet` 的缓存当成 `full` 的返回，会静默跳过内容级校验 —— 不可接受）。
 - **可观测性缺失**：至少要有 `adverts_received / rejected_embed_mismatch / queries_sent / queries_timeout / bytes_down / recall_estimate`。
   - **现状（Phase 0b 已落地客户端侧）**：`packages/node/src/metrics.ts` 提供进程内累加器
     `ClientMetrics`（`queries_sent / queries_ok / queries_rejected / queries_timeout / queries_error /
@@ -1184,6 +1202,12 @@ CLI 侧同步暴露 `query --hot-cache-ttl`（默认 5000ms，传 0 即冷口径
   Gate 判定：**召回 PASS（下降 2.50%，真丢 0）· 延迟 PASS（p95 200ms）· 字节 PASS（`idscore` 模式，
   真实协议字节 p95 21.5KB @ k′=30，k′=3/10/30 全档达标；`full` 模式 159.1KB 仍超预算 5.3 倍）**。
   冷发现已于第 26 轮补测（**默认配置 FAIL**，见 §7.3.2）；规模化仍为**未测**（降级已在 §5.4.3 补测并 PASS、投毒已在 §5.4.4 补测但 **FAIL**）。
+- **客户端韧性三件套（第 27 轮）**：重试 + 每 peer 限流 + 请求合并 / 结果缓存，
+  实现见 §5.6「高 QPS 扇出打爆上游」条目；新增 `packages/node/src/resilience.ts`
+  与 `packages/node/test/resilience.test.ts`（15 条：10 条单测 + 5 条双节点集成）。
+  **默认全部关闭** ⇒ 口径不变；CLI 暴露 `--max-retries` / `--retry-delay-ms` /
+  `--max-concurrent-per-peer` / `--min-interval-per-peer-ms`
+  （结果缓存与请求合并**只在库 API** 暴露：`query` 是一次性进程，这两个开关永远命中不了）。
 
 
 

@@ -3,7 +3,25 @@
 > **本文件是开发进度跟踪表，每完成一轮工作就更新一次。**
 > 口径基准：`docs/p2p-rag-design.md`（方案设计）与其 §8 分阶段路线。
 > 实测数字一律来自本机真实运行（真实 libp2p/TCP、真实语料），**不接受估算模型输出冒充实测**。
-> 最后更新：2026-12-31（第 26 轮 —— **冷发现 p95 首次实测**：
+> 最后更新：2027-01-01（第 27 轮 —— **客户端韧性三件套（重试 + 每 peer 限流 + 请求合并 / 结果缓存）**：
+> ① 新增 `packages/node/src/resilience.ts`（纯逻辑 + **可注入时钟** ⇒ 不依赖 libp2p 即可单测）：
+> `PeerLimiter`（每 peer 并发上限 + 最小请求间隔 + 等待队列上限；队列满 ⇒ **显式 `RateLimitError`**，不静默丢请求）、
+> `RequestCoalescer`（同 key 并发共享同一在途 promise）、`ResultCache`（TTL 缓存，时钟可注入）、
+> `runWithRetry`（指数退避 `base × 2^(n-1)`）、`isRetryableStatus`（**只对 `timeout`/`error` 重试；`rejected`（显式拒答）不重试**）；
+> ② `client.ts` 接入：限流许可 → 单次查询 → 必要时重试；扇出处改 `Promise.all`；
+> **重试不重复计入 `queries_sent`** ⇒ `ok+rejected+timeout+error == queries_sent` 不变量成立，重试次数单独记 `retries_total`；
+> ③ 韧性状态挂在**节点**（`RagNode.resilience`）而非查询上 ⇒ 合并可跨查询共享在途请求、缓存可跨查询复用结果；
+> ④ 缓存 / 合并的 key **覆盖全部语义项**（域、向量指纹、k、响应模式、超时、发现预算、fail-closed 开关、
+> 嵌入指纹、全部韧性开关）⇒ 不同口径不互相污染；**只缓存成功结果**（`unanswered` 不入缓存），返回时 `structuredClone` 一份；
+> ⑤ 指标新增 `retries_total` / `rate_limit_waits` / `requests_coalesced` / `result_cache_hits`；
+> ⑥ CLI 暴露 `--max-retries` / `--retry-delay-ms` / `--max-concurrent-per-peer` / `--min-interval-per-peer-ms`；
+> **结果缓存与请求合并只在库 API 暴露**（`query` 是一次性进程，这两个开关永远命中不了 ⇒ 不给假旋钮）；
+> ⑦ **四个开关默认全部关闭** ⇒ 既有 Gate 数字不变（热 p95 200ms 仍是「无结果缓存」口径）；
+> ⑧ 回归：**114/114 全绿**（99 → 114，新增 15 条）；`tsc --noEmit` 0 错误；
+> CLI 端到端冒烟通过（真实 libp2p+TCP 双进程：candidates=1 / hits=5 / `queries_sent=1` / `content_verified=true`）；
+> **无协议格式变更、无默认值变更**）
+>
+> 上一轮（第 26 轮 —— **冷发现 p95 首次实测**：
 > ① CLI 新增 `query --hot-cache-ttl`（默认 5000ms，**传 0 = 冷口径**，让「冷」可被任何调用方复现）；
 > ② 新增 `tools/cold-discovery.ts`（两个口径：`cold-start` 真冷启动 / `no-cache` 缓存未命中）；
 > ③ 三组实测（真实 `s00` 语料 / 真实 libp2p+TCP / 每组 5 trial）：
@@ -89,6 +107,14 @@ Gate 四项在 `idscore` 响应模式下有条件通过；**降级能力这一�
 规模化仍**未测**；**冷发现 p95 已于第 26 轮实测 —— 默认配置（公告周期 30s / 发现预算 3s）
 5/5 零候选硬失败、冷启动发现 p95 3059ms ⇒「冷 < 3s」Gate FAIL**（公告周期 1s 时 1960ms PASS），
 机理 = 冷发现 ≈ 2 × 公告周期，详见 §4「第 26 轮」与设计文档 §7.3.2。
+**第 27 轮补上「客户端韧性」这一层**（重试 / 每 peer 限流 / 请求合并 / 结果缓存），
+实现见 `packages/node/src/resilience.ts` 与 §4「第 27 轮」：
+**四个开关默认全部关闭 ⇒ 既有 Gate 数字与口径不变**；
+重试只对 `timeout`/`error` 生效（`rejected` 是显式拒答 ⇒ 重试只会放大负载）；
+限流队列满 ⇒ 显式 `RateLimitError` 计入该 peer 的 `error`（**不静默丢请求**，否则会制造「无人应答」的错误结论）；
+缓存 / 合并的 key 覆盖全部语义项 ⇒ 不同口径不互相污染；
+`queries_sent` 不因重试而重复计数 ⇒ `ok+rejected+timeout+error == queries_sent` 不变量成立；
+**开关默认值属运维默认，未擅自决定** ⇒ 见 §5 第 15 条。
 **第 18 轮把「Agent 如何作为 peer 接入本网络」固化成项目级 skill
 `.minimax/skills/p2p-rag-peer/`**（操作手册 + 协议参考 + 踩坑清单 + 真实语料查询向量脚本），
 **无代码逻辑改动、无协议口径变更**。
@@ -123,6 +149,7 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 | P1 Gate 三项 | ✅ 有条件通过 | `evalset/result.json`（9 轮 sweep） | 召回降 2.50%、热 p95 200ms、字节 `idscore` 全档达标 |
 | P1 capability token（授权） | ❌ 未做 | — | 设计 §5.3 仍是纸面设计 |
 | **P1 冷发现 p95 实测** | ⚠️ **已测，默认配置 FAIL** | `tools/cold-discovery.ts` + `evalset/cold-{smoke,default,announce30s-wait40s}.json` + 设计文档 §7.3.2 | 默认配置（公告 30s / 预算 3s）**5/5 零候选硬失败**、发现 p95 **3059ms** ⇒ 「冷 < 3s」**FAIL**；公告周期 1s 时 p95 **1960ms PASS**；机理 = **冷发现 ≈ 2 × 公告周期**；**无协议格式变更、无默认值变更** |
+| **P1 客户端韧性三件套（重试 / 每 peer 限流 / 请求合并 + 结果缓存）** | ✅ 完成 | `packages/node/src/resilience.ts` + `packages/node/test/resilience.test.ts`（15 条：10 单测 + 5 双节点集成） | 重试只对 `timeout`/`error` 生效（`rejected` 不重试）；限流队列满 ⇒ 显式 `RateLimitError`（计入该 peer 的 `error`）；缓存 / 合并 key 覆盖全部语义项；只缓存成功结果；**四个开关默认全部关闭 ⇒ 口径不变**；**无协议格式变更、无默认值变更** |
 | P1 超时/降级/重试 | ✅ 完成（降级部分） | `client.ts` `degraded` 字段 + 评测器 `unreachable_domains` | 降级**召回损失**已于 P2-2 实测（Gate PASS） |
 | **P2-1 复制 R≥2 + 跨副本交叉比对** | ✅ 完成 | `packages/node/src/replica.ts` + `test/replica.test.ts`（8 条）+ `tools/replica-demo.ts`（真实语料实跑） | 副本组标识 / 分数冲突 / 集合分歧 / 降级标记；真实 s00 分片 78,476 chunk × R=2 验证通过 |
 | P2-1 复制语料工具 | ✅ 完成 | `tools/replicate-corpus.ts` | link/copy 两种模式，chunk_id 不变；已产出 `corpus/shards-r2/{r0,r1}/{s00,s01}`（硬链接，零拷贝） |
@@ -167,6 +194,7 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 | 召回质量 | 下降 ≤ 5% | 严格 id 口径 97.50%（降 2.50%）；分母修正 99.28%；文本等价 100.00%（真丢 0） | ✅ PASS |
 | 端到端延迟（热） | p95 < 800ms | 端到端 p50 199 / p95 **200ms**；纯查询平面 p50 195 / p95 196ms | ✅ PASS |
 | **端到端延迟（冷）** | p95 < 3s | 第 26 轮实测（真实 s00 语料 / 真实 libp2p+TCP）：**默认配置**（公告周期 30s / 发现预算 3s）冷启动发现 p95 **3059ms**（p50 3011ms），**5/5 零候选硬失败**（`errors` 逐条报出 + `unanswered=true`）；`no-cache` 口径 p95 **3058ms**（5 次里 4 次靠 DHT provider 救回 1 个候选）；预算给足（40s）p95 **40052ms**、5/5 拿到候选；**公告周期 1s** 配置下 p95 **1960ms** | ❌ **FAIL**（默认配置）／✅ PASS（公告周期 1s）。**机理：冷发现 ≈ 2 × 公告周期**（等首个公告 + 等静默窗口），DHT provider 平面更慢（60s 发布周期） |
+| **客户端韧性（新增能力项）** | 无既有 Gate 线（新增能力，默认关闭） | 第 27 轮：15 条测试全绿；CLI 冒烟（真实 libp2p+TCP 双进程）`--max-retries 2 --retry-delay-ms 100 --max-concurrent-per-peer 1 --min-interval-per-peer-ms 50` ⇒ candidates=1 / hits=5 / `queries_sent=1` / `retries=0` / `rate_limit_waits=0` / `coalesced=0` / `cache_hits=0` / `content_verified=true` | — **不参与判定**（默认关闭 ⇒ 口径不变；启用后对 p95 的影响**未测**） |
 | 传输成本 | 每查询下行 p95 ≤ 30KB | `idscore` p95 **21.5KB**（k′=3/10/30 全档达标）；`snippet` 92.1KB；`full` 159.1KB | ✅ PASS（限 `idscore`） |
 | 降级能力 | ≥ 基线 − 10% | R=2 每分片杀一份：严格/分母修正/文本等价三口径均 **Δ = 0.00pp**（97.50% / 99.28% / 100.00%），520/520 查询标记降级但零不可达；整域杀光 Δ = −13.62pp（floor 参考，不参与判定） | ✅ PASS |
 | 投毒抵抗（`full` 响应模式） | 篡改进 top-10 < 1% | **fail-closed 口径**（520 条 / 16 进程 / 真实语料，三档全过）：`text` 改原文 → **0.000%**（剔除 210 条，投毒项 210）；`vector` 改向量 → **0.000%**（剔除 2150 条，投毒项 2132）；`forge` 自洽伪造 → **0.000%**（剔除 2974 条，投毒项 2968）。召回 97.40% / 97.38% / 97.50%（Δ −0.10pp / −0.12pp / 0.00pp）。**上一轮 fail-open 口径为 0.000% / 3.888% / 16.205%**（历史数字，口径不同不可混用） | ✅ PASS（限 `full` 模式） |
@@ -190,7 +218,7 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 
 | 项 | 命令 | 期望 | 最近结果 |
 |---|---|---|---|
-| TS 全量 | `npm test` | 61/61 → 第 12 轮后 70/70 → 第 13 轮后 75/75 → 第 18 轮 89/89 → **第 19 轮 99/99** | ✅ 99/99 |
+| TS 全量 | `npm test` | 61/61 → 第 12 轮后 70/70 → 第 13 轮后 75/75 → 第 18 轮 89/89 → 第 19 轮 99/99 → **第 27 轮 114/114** | ✅ **114/114** |
 | Python 契约 | `.venv/Scripts/python.exe tools/py-contract/test_contract.py` | 9/9 OK | ✅ |
 | 类型检查 | `npx tsc --noEmit` | 0 错误 | ✅ |
 | 跨进程取证 | `node tools/two-process-check.ts` | 全部检查通过 | ✅ |
@@ -198,6 +226,76 @@ P2-2（副本拓扑 + 杀副本 + 降级召回 + 投毒抵抗 + fail-closed 改�
 ---
 
 ## 4. 轮次记录
+
+### 第 27 轮 — 客户端韧性三件套（重试 / 每 peer 限流 / 请求合并 + 结果缓存）
+
+**要回答的问题**：客户端扇出是「无脑并发打过去」的 —— 一个 peer 超时就整体拉长，
+一个慢 peer 会占住连接，高 QPS 下会把上游打爆。这层韧性一直**只存在于设计里**
+（§5.6「高 QPS 扇出打爆上游」），代码里没有。本轮把它补上，但**默认全关**，
+不改变任何既有 Gate 数字。
+
+**代码改动**
+
+- 新增 `packages/node/src/resilience.ts`（纯逻辑、**不依赖 libp2p**、时钟可注入 ⇒ 可直接单测）：
+  - `PeerLimiter`：每 peer 并发上限 + 最小请求间隔 + 等待队列上限；`acquire()` 返回许可；
+    **队列满且需排队 ⇒ 抛 `RateLimitError`**（含 `peer` 字段），不静默丢请求；
+    观测口 `activeOf(peer)` / `queuedOf(peer)`。
+  - `RequestCoalescer`：`run(key, fn)` 让同 key 的并发请求**共享同一在途 promise**（返回 `{value, coalesced}`）。
+  - `ResultCache`：TTL 缓存（`constructor(now = () => Date.now())` 可注入时钟）；`ttlMs <= 0` 时不写入。
+  - `runWithRetry`：指数退避 `min(maxDelayMs, base × 2^(n-1))`；`maxRetries = 0` 只试一次。
+  - `isRetryableStatus`：**只有 `timeout` / `error` 可重试**，`rejected`（显式拒答）不可重试。
+  - `createResilienceState()` 汇总 limiter / coalescer / resultCache。
+- `packages/node/src/client.ts`：
+  - `QueryOptions` 新增 `maxRetries` / `retryBaseDelayMs` / `retryMaxDelayMs` /
+    `maxConcurrentPerPeer` / `minIntervalPerPeerMs` / `resultCacheTtlMs` / `coalesce`（**默认全关**）。
+  - 新增 `queryPeerWithRetry()`：限流许可 → 单次 `queryPeer` → 必要时 `runWithRetry`；
+    `RateLimitError` 转成该 peer 的 `status: 'error'` 结局（**显式失败**）。
+  - 外层 `queryDomain`：结果缓存命中直接返回（记 `result_cache_hits`）；
+    `coalesce` 打开时走 coalescer（搭车者记 `requests_coalesced`）；**只有成功且非搭车的结果才入缓存**。
+  - 缓存 / 合并的 key `resilienceKey()` **覆盖全部语义项**（域、向量指纹、k、响应模式、超时、
+    发现预算、fail-closed 开关、嵌入指纹、全部韧性开关）⇒ 不同口径不互相污染。
+  - 扇出处改 `Promise.all([...candidates].map(...))`；**`queries_sent` 仍按候选数计一次**（重试不重复计入）。
+- `packages/node/src/node.ts`：新增 `readonly resilience: ResilienceState`（挂在**节点**上 ⇒ 跨查询共享）。
+- `packages/node/src/metrics.ts`：`ClientMetrics` / `MetricsSummary` 新增
+  `retries_total` / `rate_limit_waits` / `requests_coalesced` / `result_cache_hits`，`formatMetrics()` 同步打印。
+- `packages/node/src/cli.ts`：`query` 新增 `--max-retries`（默认 0）/ `--retry-delay-ms`（默认 200）/
+  `--max-concurrent-per-peer`（默认 0）/ `--min-interval-per-peer-ms`（默认 0），并打印 `[resilience]` 行。
+  **结果缓存 / 请求合并刻意不在 CLI 暴露**：`query` 是一次性进程，这两个开关永远命中不了 ⇒ 不给假旋钮，只在库 API `QueryOptions` 里。
+
+**测试（新增 `packages/node/test/resilience.test.ts`，15 条）**
+
+10 条单测：并发上限为 1 时第二个必须等；队列满抛 `RateLimitError`；最小间隔 ≥120ms；
+合并共享在途 promise（`calls === 1` / `coalesced === 1`）；合并 key 用完即释放；
+缓存命中 / 过期（注入时钟）/ `ttlMs <= 0` 不写；重试退避序列 `[100, 200]`；
+`isRetryableStatus` 语义 + 不可重试立即停；`maxRetries = 0` 只试一次。
+5 条双节点集成：结果缓存第二次查询 `queries_sent === 0` 且 `result_cache_hits === 1`；
+k 不同 ⇒ 不互相污染；并发同 key 合并 ⇒ 合计 `queries_sent === 1` 且恰好一次搭车；
+限流许可被占住 ⇒ 查询排队、`rate_limit_waits >= 1`（用 `queuedOf()` 轮询，不用 sleep 猜时间）；
+`embed_fp` 不匹配 ⇒ `rejected`、`queries_sent === 1`、`retries_total === 0`、errors 非空、`unanswered === false`、指标不变量成立。
+
+**实测数字（本机真实运行）**
+
+- `npx tsc --noEmit` ⇒ **0 错误**。
+- `node --test "packages/node/test/resilience.test.ts"` ⇒ **15/15 通过**。
+- `npm test` 全量 ⇒ **114/114**（tests 114 / pass 114 / fail 0；此前基线 99/99 ⇒ 新增 15 条全绿）。
+- CLI 端到端冒烟（真实 libp2p + TCP，两个进程）：
+  `gen-corpus --domain smoke --chunks 60 --dim 64 --seed 7` ⇒ `embed_fp = f8a1c9ba37eb0c93`；
+  `serve --corpus smoke=… --port 45671 --announce-interval 1000`；
+  `query --domain smoke --vector … --bootstrap /ip4/127.0.0.1/tcp/45671 --k 5 --max-retries 2
+  --retry-delay-ms 100 --max-concurrent-per-peer 1 --min-interval-per-peer-ms 50`
+  ⇒ **成功**：candidates=1、peer ok hits=5、
+  `[metrics] queries_sent=1 ok=1 … retries=0 rate_limit_waits=0 coalesced=0 cache_hits=0`、
+  `content_verified=true`；`[resilience]` 行正确打印。冒烟服务端已停止（端口已释放）。
+
+**口径纪律（本轮刻意不做的事）**
+
+- **四个开关默认全部关闭** ⇒ 既有 Gate 数字（热 p95 200ms 等）仍是「无结果缓存、无重试、无限流」口径，**不变**。
+- **重试只对 `timeout` / `error` 生效**，`rejected`（显式拒答）不重试 —— 确定答案，重试只会放大负载。
+- **限流队列满 ⇒ 显式失败**（该 peer 记 `error`），不静默丢请求 —— 静默丢会制造「无人应答」的错误结论。
+- **只缓存成功结果**，`unanswered` 不入缓存；返回时 `structuredClone` 一份，避免调用方改到缓存内容。
+- **重试不重复计入 `queries_sent`** ⇒ `ok+rejected+timeout+error == queries_sent` 不变量成立。
+- **开关默认值属运维默认，未擅自决定** ⇒ 见 §5 第 15 条。
+- **无协议格式变更**（请求 / 响应字段一字未动），因此老 peer 与新 peer 互操作不受影响。
 
 ### 第 26 轮 — 冷发现 p95 首次实测（「冷 < 3s」这条 Gate 终于有数字了）
 
@@ -1132,6 +1230,14 @@ R=1（9 个同 IP peer）刚好不触发，所以**基线能跑通、R=2 全线�
    属**协议/契约口径变更，未授权**，未实现。
    同时**未决**：客户端公告过滤用「本地语料的 embed_fp 集合」这一口径**是否会误伤合法跨模型发现**，
    本轮只记录实测行为（异指纹公告被静默丢弃、只有一条 `[pubsub]` 日志），**没有改协议**。
+15. **客户端韧性开关的默认值目前全部为「关」**（第 27 轮）：
+    `maxRetries` / `maxConcurrentPerPeer` / `minIntervalPerPeerMs` / `resultCacheTtlMs` / `coalesce`
+    **默认全部关闭** ⇒ 既有 Gate 数字与口径不变。
+    **仍未决（未擅自决定）**：这些默认值属**运维默认**（重试几次、每 peer 允许多少并发、
+    最小间隔多少毫秒、缓存活多久）—— 要不要给出一个「推荐默认」，以及推荐值取多少，
+    **须拍板后再改**；在拍板前实现不动。
+    同时**未决**：**启用后的尾延迟与 p95 影响未测**（打开重试 / 缓存后，热 p95 200ms 这条线还成不成立，
+    属需要实测量化的口径问题，不是可以推断的）。
 
 ---
 
@@ -1170,3 +1276,7 @@ R=1（9 个同 IP peer）刚好不触发，所以**基线能跑通、R=2 全线�
    并用真实第三方语料端到端跑通「导入 → serve → 查询」。
    **剩下未决**：① records 模式的切块参数只是声明值，无法校验（见 §5 第 14 条）；
    ② 客户端异指纹公告被静默丢弃只有一条 `[pubsub]` 日志，是否要升级成显式告警/可配置，属协议口径变更。
+15. **客户端韧性开关启用后的实测（第 27 轮已落地代码，默认全关）**：
+    下一步要补的是**打开开关后的实测数字** —— 重试次数与 p95 的关系、限流下的尾延迟、
+    请求合并的实际命中率、结果缓存的命中率与陈旧度（TTL 取多少）；
+    以及**要不要给一组「推荐默认」**（属运维默认，见 §5 第 15 条，须拍板）。

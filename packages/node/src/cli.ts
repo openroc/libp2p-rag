@@ -16,6 +16,15 @@
  *   超出预算时会**显式告警**（可能漏掉尚未公告的持有者），不静默当「找齐了」。
  *   - `query --hot-cache-ttl` 是热路径缓存 TTL（默认 5000ms）；
  *   传 0 即「每次都重新发现」= 冷启动口径，用于实测冷发现 p95。
+ *
+ * 客户端韧性三件套（默认全部**关闭**，以免改变既有 Gate 数字口径）：
+ *   - `query --max-retries` / `--retry-delay-ms`：失败重试（只对超时/通信错误，
+ *     显式拒答不重试）；默认 0 = 不重试。
+ *   - `query --max-concurrent-per-peer` / `--min-interval-per-peer-ms`：每 peer 限流，
+ *     保护 peer 不被本机压垮；队列满时**显式报错**。
+ *   - 结果缓存 / 请求合并**只在库 API**（`QueryOptions.resultCacheTtlMs` /
+ *     `QueryOptions.coalesce`）里暴露：缓存跨请求、合并作用于并发同 key 请求，
+ *     而 `query` 是一次性进程，这两个开关在那里永远命中不了 ⇒ 不给假旋钮。
  */
 
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -39,6 +48,7 @@ import { RagNode } from './node.ts';
 import { DEFAULT_RESPONSE_MODE, RESPONSE_MODES, domainHash } from './protocol.ts';
 import type { ResponseModeValue } from './protocol.ts';
 import { DEFAULT_SELF_MATCH_THRESHOLD } from './replica.ts';
+import { DEFAULT_RETRY_BASE_DELAY_MS } from './resilience.ts';
 
 interface Args {
   _: string[];
@@ -370,12 +380,28 @@ async function cmdQuery(args: Args): Promise<void> {
     // 热路径缓存 TTL：>0 复用域 → peer 地址缓存（默认 5000ms）；
     // 传 0 即退化为「每次都重新发现」= 冷启动口径（用于测冷发现 p95）。
     hotCacheTtlMs: num(args, 'hot-cache-ttl', DEFAULT_HOT_CACHE_TTL_MS),
+    // ── 客户端韧性三件套（默认全部关闭，不改变既有 Gate 数字口径）──
+    // 重试：只对超时/通信失败重试；显式拒答（rejected）是确定答案，不重试。
+    maxRetries: num(args, 'max-retries', 0),
+    retryBaseDelayMs: num(args, 'retry-delay-ms', DEFAULT_RETRY_BASE_DELAY_MS),
+    // 每 peer 限流：保护 peer 不被本机压垮；队列满时显式报错。
+    maxConcurrentPerPeer: num(args, 'max-concurrent-per-peer', 0),
+    minIntervalPerPeerMs: num(args, 'min-interval-per-peer-ms', 0),
+    // 注意：结果缓存与请求合并**不在 CLI 里暴露** —— `query` 是一次性进程，
+    // 缓存（跨请求）与合并（并发同 key）在单次查询里永远不会命中，
+    // 暴露一个用不上的开关等于给用户一个假旋钮。它们只在库 API
+    // （QueryOptions.resultCacheTtlMs / QueryOptions.coalesce）里有意义。
     metrics,
   });
   console.log(`[query] domain=${domain} domain_h=${domainHash(domain)} response_mode=${responseMode}`);
   console.log(
     `[fail-closed] ${failClosed ? '开（检出即剔除）' : '关（fail-open：只报不改）'}` +
       ` 自我匹配阈值=${selfMatchThreshold} 集合分歧剔除=${failClosedOnDivergence ? '开' : '关'}`,
+  );
+  console.log(
+    `[resilience] 重试上限=${num(args, 'max-retries', 0)} 退避基数=${num(args, 'retry-delay-ms', DEFAULT_RETRY_BASE_DELAY_MS)}ms ` +
+      `每peer并发上限=${num(args, 'max-concurrent-per-peer', 0)} 每peer最小间隔=${num(args, 'min-interval-per-peer-ms', 0)}ms ` +
+      '（结果缓存/请求合并是库 API 能力，一次性 query 进程用不上，故不在 CLI 暴露）',
   );
   console.log(
     `[discovery] routePeers=${result.discovery.routePeers.length} dhtPeers=${result.discovery.dhtPeers.length} candidates=${result.discovery.candidates.length}`,

@@ -37,6 +37,8 @@ import type { Corpus } from '../../core/src/index.ts';
 import { buildAdvert, checkAdvert, parseAdvert } from './advert.ts';
 import type { Advert } from './advert.ts';
 import { merkleRoot } from './merkle.ts';
+import { createResilienceState } from './resilience.ts';
+import type { ResilienceState } from './resilience.ts';
 import {
   DEFAULT_RESPONSE_MODE,
   ErrorCode,
@@ -206,6 +208,14 @@ export class RagNode {
     string,
     { peers: Set<string>; announceIntervalMs: number; at: number }
   >();
+
+  /**
+   * 客户端韧性状态：每 peer 限流器 / 请求合并器 / 结果缓存。
+   *
+   * 挂在**节点**上而不是查询上：合并与缓存必须跨查询共享
+   * （同 key 的并发查询要能搭同一趟车，重复查询要能复用同一份结果）。
+   */
+  readonly resilience: ResilienceState = createResilienceState();
 
   readonly dht: KadDHT | null = null;
   readonly requestTimeoutMs: number;
