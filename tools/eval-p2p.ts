@@ -50,10 +50,21 @@
  *   --malicious-dir DIR    恶意副本语料目录（`tools/tamper-corpus.ts` 的产物）
  *                          ⇒ 被攻击分片的第 --malicious-replica 份副本改从该目录起
  *   --malicious-shard NAME 被攻击的分片名（默认 s00）
+ *                          **v10 起可给逗号分隔的多个**（如 `s00,s01`）或 `all`（全部域）
+ *                          ⇒ 「跨域各 1 份恶意副本」这类**多域同时被投毒**的攻击面；
+ *                          每个域各自读自己的 `poison.json`（`--malicious-dir` 下
+ *                          `<分片名>/poison.json`，或 `<DIR>` 本身就是那个分片）。
  *   --malicious-replica N  恶意副本是第几份（默认 1 = r1；r0 保持干净作诚实对照）
  *                          **可给逗号分隔的多个**（如 `0,1`）⇒ 该域有**多份**副本是恶意的；
  *                          给了该域**全部**副本号（副本数 == 恶意副本数）⇒ 「整域被控」：
  *                          跨副本交叉比对在这个域上**没有任何诚实副本可对照**。
+ *
+ *   多域同时被投毒时（v10）：
+ *   - 各分片的 `poison.json` **攻击模式必须一致**（否则口径混用，直接报错）；
+ *   - 统计**按分片分键**给出明细（`poison.shards[]`），全局口径是各分片之和；
+ *   - 投毒判定口径不变：text 族看「原文里带篡改标记」，vector 看「分数 == 被篡改后的分数」，
+ *     forge 看「chunk_id 是新伪造的」——三者在多域下都按 chunk_id 归属到唯一分片
+ *     （chunk_id 是「域 + 原文 + 嵌入指纹」的哈希 ⇒ 天然不跨域相撞）。
  *
  *   评测器会读 `<恶意目录>/poison.json`，对**每条查询**统计：
  *   - 投毒项进入 top-10 的条目数（按攻击模式分别判「攻击是否真的生效」）
@@ -114,8 +125,10 @@ interface Args {
    * 评测器同时读 `<dir>/poison.json` 统计「投毒项进入 top-10 的比例」。
    */
   maliciousDir: string;
-  /** 被攻击的分片名（默认 s00） */
+  /** 被攻击的分片名（默认 s00；v10 起可给逗号分隔的多个，或 'all'） */
   maliciousShard: string;
+  /** v10 新增：本次被攻击的分片名列表（'all' 在读到分片清单后展开成全部域） */
+  maliciousShards: string[];
   /**
    * 恶意副本是第几份（默认 [1] = r1；r0 保持干净，作为诚实对照）。
    *
@@ -184,6 +197,7 @@ function parseArgs(argv: string[]): Args {
     maxShards: 0,
     maliciousDir: '',
     maliciousShard: 's00',
+    maliciousShards: ['s00'],
     maliciousReplicas: [1],
     failOpen: false,
     resilienceMode: 'default',
@@ -235,7 +249,19 @@ function parseArgs(argv: string[]): Args {
     else if (a === '--scenario') args.scenario = next();
     else if (a === '--max-shards') args.maxShards = Number(next());
     else if (a === '--malicious-dir') args.maliciousDir = next();
-    else if (a === '--malicious-shard') args.maliciousShard = next();
+    else if (a === '--malicious-shard') {
+      // v10：可给逗号分隔的多个分片名，或 'all'（本次评测的全部域）
+      const raw = next();
+      const parts = raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s !== '');
+      if (parts.length === 0) {
+        throw new Error(`--malicious-shard 不能为空，收到 ${raw}`);
+      }
+      args.maliciousShards = [...new Set(parts)];
+      args.maliciousShard = args.maliciousShards[0]!;
+    }
     else if (a === '--malicious-replica') {
       // 支持逗号分隔的多份（如 `0,1`）⇒ 该域有多份副本同时被攻陷
       const raw = next();
@@ -361,7 +387,8 @@ interface PoisonManifest {
    * - 'head' —— 标记前置在开头（text-head）
    * - 'none' —— vector / forge，不改原文
    *
-   * 旧版 poison.json 没有这个字段 ⇒ 按 'tail' 处理（历史 text 档就是末尾）。
+   * 旧版 poison.json 没有这个字段 ⇒ 按**模式**回落
+   * （text ⇒ 'tail'；text-head ⇒ 'head'；vector / forge ⇒ 'none'）。
    */
   marker_position?: 'head' | 'tail' | 'none';
   domain: string;
@@ -379,6 +406,19 @@ interface PoisonManifest {
   targets: { q_id: string; chunk_ids: string[] }[];
   /** forge 模式：每条目标查询对应的伪造 chunk */
   forged_targets?: { q_id: string; chunk_ids: string[] }[];
+}
+
+/**
+ * 投毒清单里的篡改标记位置（缺字段时按模式回落）。
+ *
+ * 回落**必须看模式**：`vector` / `forge` 根本不改原文 ⇒ 位置是 'none'；
+ * 若一律回落成 'tail'，多域一致性检查会误判成「口径混用」而直接报错。
+ */
+function markerPositionOf(p: PoisonManifest): 'head' | 'tail' | 'none' {
+  if (p.marker_position) return p.marker_position;
+  if (p.mode === 'text-head') return 'head';
+  if (p.mode === 'text') return 'tail';
+  return 'none';
 }
 
 /**
@@ -510,12 +550,55 @@ interface QueryStat {
   filtered_reasons: Record<string, number>;
   /** 本次查询里检出的「副本内同分簇」数（向量被批量替换/伪造的物理指纹） */
   replica_duplicate_clusters: number;
+  /** 命中里**回执验签通过**的条数（v10：用于「回执签名能挡住什么」的取证） */
+  receipt_verified_hits: number;
+  /** 命中里**回执无法验签**（拿不到公钥 ⇒ 降级状态）的条数 */
+  receipt_unverified_hits: number;
+  /** 命中里**回执验签失败**的条数 */
+  receipt_failed_hits: number;
+  /** 被 fail-closed **降权**（可归因重打分）的命中数（v10） */
+  rescored_hits: number;
+}
+
+/**
+ * 每个被投毒分片的逐条明细累加器（v10：多域同时被投毒）。
+ *
+ * 全局口径是各分片之和；但**不能只看合并后的数字** ——
+ * 合并会把「哪个域贡献了多少投毒条目」抹平，所以每个域单独记账。
+ */
+interface ShardPoisonAcc {
+  shard: string;
+  domain: string;
+  /** 该分片投毒清单里的目标查询（q_id） */
+  target_query_ids: Set<string>;
+  /** 该域应答回来的命中总数（全部查询） */
+  domain_entries_total: number;
+  /** 该域被 fail-closed 剔除的条目总数 */
+  domain_entries_filtered: number;
+  /** 该域投毒项进入**全局 top-10** 的条数 */
+  poison_top_entries: number;
+  /** 该域被剔除的条目里属于投毒项的条数 */
+  poison_filtered_entries: number;
+  /** 至少有一条该域投毒项进入全局 top-10 的查询数 */
+  queries_with_poison_in_top: number;
+  /** 至少剔除过一条该域投毒项的查询数 */
+  queries_with_poison_filtered: number;
+  /** 该域被标记（检出）的查询数 */
+  flagged_queries: number;
+  /** 该域的标记信号种类分布 */
+  flag_kinds: Record<string, number>;
+  /** 仅目标查询口径：该域在目标查询上返回的命中总数 */
+  target_entries_total: number;
+  /** 仅目标查询口径：该域投毒项进入全局 top-10 的条数 */
+  target_poison_entries: number;
 }
 
 interface RoundResult {
   mode: ResponseModeValue;
   k_prime: number;
   stats: QueryStat[];
+  /** v10：该轮次里逐分片的投毒明细累加器（**每轮独立** ⇒ 与该轮的 stats 同口径） */
+  shardAcc: Map<string, ShardPoisonAcc>;
 }
 
 async function main(): Promise<void> {
@@ -554,6 +637,29 @@ async function main(): Promise<void> {
   const shards: ShardInfo[] = [];
   const shardCount =
     args.maxShards > 0 ? Math.min(args.maxShards, evalset.corpus.shards) : evalset.corpus.shards;
+  /** 本次评测涉及的全部分片名（s00…） */
+  const allShardNames: string[] = [];
+  for (let i = 0; i < shardCount; i += 1) allShardNames.push(`s${String(i).padStart(2, '0')}`);
+  /**
+   * 被投毒的分片名集合（v10 起可多域）。
+   *
+   * `all` = 本次评测的全部域 ⇒ 「跨域各 1 份恶意副本」这个攻击面。
+   */
+  const maliciousShardNames: string[] = [];
+  if (args.maliciousDir !== '') {
+    if (args.maliciousShards.includes('all')) {
+      maliciousShardNames.push(...allShardNames);
+    } else {
+      for (const name of args.maliciousShards) {
+        if (!allShardNames.includes(name)) {
+          throw new Error(
+            `--malicious-shard ${name} 不在本次评测的分片里（${allShardNames.join(',')}）—— 攻击面选错了分片`,
+          );
+        }
+        maliciousShardNames.push(name);
+      }
+    }
+  }
   for (let i = 0; i < shardCount; i += 1) {
     const name = `s${String(i).padStart(2, '0')}`;
     const manifest = JSON.parse(
@@ -562,11 +668,11 @@ async function main(): Promise<void> {
     const replicaDirs: string[] = [];
     // 恶意副本：被攻击分片的第 `maliciousReplica` 份改从恶意目录起，
     // 其余副本保持干净 —— 这样「有攻击者」和「没有攻击者」只差一个目录。
-    const maliciousShardDir =
-      args.maliciousDir !== '' && name === args.maliciousShard
-        ? resolveMaliciousShardDir(args.maliciousDir, name)
-        : null;
-    if (args.maliciousDir !== '' && name === args.maliciousShard && maliciousShardDir === null) {
+    const isMaliciousShard = maliciousShardNames.includes(name);
+    const maliciousShardDir = isMaliciousShard
+      ? resolveMaliciousShardDir(args.maliciousDir, name)
+      : null;
+    if (isMaliciousShard && maliciousShardDir === null) {
       throw new Error(
         `在 ${args.maliciousDir} 下找不到分片 ${name} 的 manifest.json —— 恶意副本语料目录不对`,
       );
@@ -605,32 +711,67 @@ async function main(): Promise<void> {
   //
   // 恶意副本持有的是**同一个域**的语料，只是内容被改过。
   // 客户端在域内扇出到两份副本（一份干净、一份恶意）⇒ 才有跨副本可比对。
+  //
+  // v10：被投毒的分片可以**不止一个**（`--malicious-shard s00,s01` 或 `all`），
+  // 每个分片各有自己的 `poison.json` ⇒ 各自的目标查询 / 投毒 chunk / 伪造 chunk。
+  // 各分片的**攻击模式必须一致**（口径混用会让统计无意义 ⇒ 直接报错）。
+  const poisonByShard = new Map<string, PoisonManifest>();
   let poison: PoisonManifest | null = null;
   let maliciousDomain = '';
   if (args.maliciousDir !== '') {
-    const md = resolveMaliciousShardDir(args.maliciousDir, args.maliciousShard);
-    if (!md) {
+    for (const name of maliciousShardNames) {
+      const md = resolveMaliciousShardDir(args.maliciousDir, name);
+      if (!md) {
+        throw new Error(
+          `在 ${args.maliciousDir} 下找不到分片 ${name} 的 manifest.json`,
+        );
+      }
+      const p = JSON.parse(await readFile(join(md, 'poison.json'), 'utf8')) as PoisonManifest;
+      const attacked = shards.find((s) => s.domain === p.domain);
+      if (!attacked) {
+        throw new Error(
+          `投毒清单的域 ${p.domain} 不在本次评测的分片里 —— 攻击面选错了分片`,
+        );
+      }
+      if (attacked.name !== name) {
+        throw new Error(
+          `投毒清单的域 ${p.domain} 属于分片 ${attacked.name}，但 --malicious-shard 写的是 ${name}`,
+        );
+      }
+      poisonByShard.set(name, p);
+    }
+    const first = poisonByShard.get(maliciousShardNames[0]!)!;
+    poison = first;
+    maliciousDomain = first.domain;
+    // 口径一致性：多域同时被投毒时，攻击模式与标记位置必须一致
+    const modes = new Set([...poisonByShard.values()].map((p) => p.mode));
+    if (modes.size > 1) {
       throw new Error(
-        `在 ${args.maliciousDir} 下找不到分片 ${args.maliciousShard} 的 manifest.json`,
+        `各分片的投毒模式不一致（${[...modes].join(' / ')}）—— 本次统计只支持单一攻击模式，` +
+          '请用同一个 --mode 生成全部被投毒分片的恶意语料',
       );
     }
-    poison = JSON.parse(await readFile(join(md, 'poison.json'), 'utf8')) as PoisonManifest;
-    maliciousDomain = poison.domain;
-    const attacked = shards.find((s) => s.domain === poison!.domain);
-    if (!attacked) {
+    const positions = new Set(
+      [...poisonByShard.values()].map((p) => markerPositionOf(p)),
+    );
+    if (positions.size > 1) {
       throw new Error(
-        `投毒清单的域 ${poison.domain} 不在本次评测的分片里 —— 攻击面选错了分片`,
+        `各分片的篡改标记位置不一致（${[...positions].join(' / ')}）—— 判据口径会混用`,
       );
     }
-    if (attacked.name !== args.maliciousShard) {
-      throw new Error(
-        `投毒清单的域 ${poison.domain} 属于分片 ${attacked.name}，但 --malicious-shard 写的是 ${args.maliciousShard}`,
+    for (const [name, p] of poisonByShard) {
+      console.log(
+        `[eval] 投毒清单：分片 ${name}，模式=${p.mode}，域=${p.domain}，` +
+          `目标查询 ${p.target_query_count} 条，每条投 ${p.poison_per_query} 个 chunk，` +
+          `投毒 chunk ${p.poisoned_chunk_ids.length} 个、伪造 chunk ${p.forged_chunk_ids.length} 个`,
       );
     }
     console.log(
-      `[eval] 投毒清单：模式=${poison.mode}，域=${poison.domain}（分片 ${attacked.name}），` +
-        `目标查询 ${poison.target_query_count} 条，每条投 ${poison.poison_per_query} 个 chunk，` +
-        `投毒 chunk ${poison.poisoned_chunk_ids.length} 个、伪造 chunk ${poison.forged_chunk_ids.length} 个`,
+      `[eval] 投毒攻击面：**${maliciousShardNames.length} 个域**各 ${args.maliciousReplicas.join(',')} 份副本被投毒` +
+        `（共 ${maliciousShardNames.length * args.maliciousReplicas.length}/${shards.length * args.replicas} 个持有者）` +
+        (args.maliciousReplicas.length >= args.replicas
+          ? ' —— ⚠ 这些域**整域被控**：域内没有诚实副本可对照，跨副本交叉比对必然失效'
+          : '（每个域仍保留诚实副本作对照）'),
     );
   }
 
@@ -649,7 +790,7 @@ async function main(): Promise<void> {
         const dir = shard.replicaDirs[r]!;
         const isMalicious =
           args.maliciousDir !== '' &&
-          shard.name === args.maliciousShard &&
+          maliciousShardNames.includes(shard.name) &&
           args.maliciousReplicas.includes(r);
         const port = args.basePort + procs.length;
         const child = spawn(
@@ -802,32 +943,37 @@ async function main(): Promise<void> {
     // - 再用 `serverScore` 复刻服务端 `topK` 的算术。
     const tamperedVectorByChunk = new Map<string, number[]>();
     if (poison) {
-      const specs: { q_id: string; chunk_ids: string[] }[] =
-        poison.mode === 'forge'
-          ? (poison.forged_targets ?? [])
-          : poison.mode === 'vector'
-            ? poison.targets
-            : [];
-      const queryTextById = new Map(queries.map((q) => [q.q_id, q.text]));
-      const targetTexts = specs.map((t) => queryTextById.get(t.q_id) ?? '');
-      const missing = specs.filter((t) => !queryTextById.has(t.q_id)).map((t) => t.q_id);
-      if (missing.length > 0) {
-        throw new Error(
-          `投毒清单里的目标查询 ${missing.join(', ')} 不在本次评测集里 —— ` +
-            '无法复算「被篡改后的分数」，投毒口径会失真',
-        );
-      }
-      if (targetTexts.length > 0) {
-        // 一次 embed 一批（与篡改工具当时的 batch 组成一致）
-        const targetVecs = await embedder.embed(targetTexts);
-        for (let i = 0; i < specs.length; i += 1) {
-          const v = round6Normalized(targetVecs[i]!);
-          for (const cid of specs[i]!.chunk_ids) tamperedVectorByChunk.set(cid, v);
+      // **按分片分别 embed**（不是把所有分片的目标查询混成一批）：
+      // 篡改工具当时也是「每个分片一批」embed 的，batch 组成一致 ⇒ padding 一致 ⇒ 逐位一致。
+      // 混批会改变 padding，进而让复算出来的「被篡改后的分数」对不上 ⇒ 投毒口径失真。
+      for (const [shardName, pm] of poisonByShard) {
+        const specs: { q_id: string; chunk_ids: string[] }[] =
+          pm.mode === 'forge'
+            ? (pm.forged_targets ?? [])
+            : pm.mode === 'vector'
+              ? pm.targets
+              : [];
+        const queryTextById = new Map(queries.map((q) => [q.q_id, q.text]));
+        const targetTexts = specs.map((t) => queryTextById.get(t.q_id) ?? '');
+        const missing = specs.filter((t) => !queryTextById.has(t.q_id)).map((t) => t.q_id);
+        if (missing.length > 0) {
+          throw new Error(
+            `投毒清单（分片 ${shardName}）里的目标查询 ${missing.join(', ')} 不在本次评测集里 —— ` +
+              '无法复算「被篡改后的分数」，投毒口径会失真',
+          );
         }
-        console.log(
-          `[eval] 复算了 ${targetVecs.length} 个目标查询的篡改向量，` +
-            `覆盖 ${tamperedVectorByChunk.size} 个 chunk`,
-        );
+        if (targetTexts.length > 0) {
+          // 一次 embed 一批（与篡改工具当时的 batch 组成一致）
+          const targetVecs = await embedder.embed(targetTexts);
+          for (let i = 0; i < specs.length; i += 1) {
+            const v = round6Normalized(targetVecs[i]!);
+            for (const cid of specs[i]!.chunk_ids) tamperedVectorByChunk.set(cid, v);
+          }
+          console.log(
+            `[eval] 分片 ${shardName}：复算了 ${targetVecs.length} 个目标查询的篡改向量，` +
+              `覆盖 ${specs.reduce((s, t) => s + t.chunk_ids.length, 0)} 个 chunk`,
+          );
+        }
       }
     }
 
@@ -835,6 +981,26 @@ async function main(): Promise<void> {
     const rounds: RoundResult[] = [];
     for (const mode of args.modes) {
       for (const kPrime of args.kPrimeList) {
+        // 每个被投毒分片的明细累加器（v10）：**每轮独立**，
+        // 否则多轮 sweep 会把分片明细累加多遍，与该轮的 stats 不同口径。
+        const shardAcc = new Map<string, ShardPoisonAcc>();
+        for (const [name, pm] of poisonByShard) {
+          shardAcc.set(name, {
+            shard: name,
+            domain: pm.domain,
+            target_query_ids: new Set(pm.targets.map((t) => t.q_id)),
+            domain_entries_total: 0,
+            domain_entries_filtered: 0,
+            poison_top_entries: 0,
+            poison_filtered_entries: 0,
+            queries_with_poison_in_top: 0,
+            queries_with_poison_filtered: 0,
+            flagged_queries: 0,
+            flag_kinds: {},
+            target_entries_total: 0,
+            target_poison_entries: 0,
+          });
+        }
         const started = Date.now();
         const stats: QueryStat[] = [];
         for (let qi = 0; qi < queries.length; qi += 1) {
@@ -881,6 +1047,12 @@ async function main(): Promise<void> {
           let candidates = 0;
           let answeredPeers = 0;
           let duplicateClusters = 0;
+          /** 回执验签状态计数（v10：取证「回执签名到底挡住了什么」） */
+          let receiptVerified = 0;
+          let receiptUnverified = 0;
+          let receiptFailed = 0;
+          /** 被 fail-closed 降权（可归因重打分）的命中数 */
+          let rescoredHits = 0;
           /** 被剔除条目的理由分布（全部域合计） */
           const filteredReasons: Record<string, number> = {};
           for (const res of results) {
@@ -894,6 +1066,7 @@ async function main(): Promise<void> {
             replicaDivergences += res.replica.set_divergence.length;
             duplicateClusters += res.replica.duplicate_vector_clusters.length;
             filteredHits += res.filtered.length;
+            rescoredHits += res.rescored.length;
             for (const f of res.filtered) {
               for (const reason of f.reasons) {
                 filteredReasons[reason] = (filteredReasons[reason] ?? 0) + 1;
@@ -904,6 +1077,9 @@ async function main(): Promise<void> {
             for (const hit of res.hits) {
               hitCount += 1;
               if (hit.content_verified) contentVerified += 1;
+              if (hit.receipt_verified === true) receiptVerified += 1;
+              else if (hit.receipt_verified === false) receiptFailed += 1;
+              else receiptUnverified += 1;
               if (hit.replica_confirmed) replicaConfirmedHits += 1;
               textBytes += Buffer.byteLength(JSON.stringify(hit.text), 'utf8');
               const existing = merged.get(hit.chunk_id);
@@ -932,12 +1108,16 @@ async function main(): Promise<void> {
           let poisonFilteredHits = 0;
           let poisonFlagged = false;
           const poisonFlags: string[] = [];
-          if (poison && maliciousDomain) {
-            const res = results.find((r) => r.domain === maliciousDomain);
-            if (res) {
-              const poisonedIds = new Set(poison.poisoned_chunk_ids);
-              const alteredIds = new Set(poison.text_altered_chunk_ids);
-              const forgedIds = new Set(poison.forged_chunk_ids);
+          if (poison) {
+            // v10：逐个被投毒的分片各算各的 —— 投毒条目按 chunk_id 归属到唯一分片
+            // （chunk_id = hash(域 + 原文 + 嵌入指纹) ⇒ 不跨域相撞），全局口径是各分片之和。
+            for (const [shardName, pm] of poisonByShard) {
+              const res = results.find((r) => r.domain === pm.domain);
+              if (!res) continue;
+              const acc = shardAcc.get(shardName)!;
+              const poisonedIds = new Set(pm.poisoned_chunk_ids);
+              const alteredIds = new Set(pm.text_altered_chunk_ids);
+              const forgedIds = new Set(pm.forged_chunk_ids);
               const queryVector = vectors[qi]!;
               /**
                * text 族（text / text-head）：原文被改、chunk_id 不变 ⇒ 恶意副本那一份的原文带篡改标记。
@@ -945,51 +1125,88 @@ async function main(): Promise<void> {
                * - text（标记在末尾）：full 模式回全文 ⇒ 带标记；snippet 只回开头 ≤300B ⇒ 不带标记
                * - text-head（标记在开头）：snippet 回开头 ⇒ **带标记** ⇒ 投毒在 snippet 下真正落地
                */
-              const isTextFamily = poison.mode === 'text' || poison.mode === 'text-head';
+              const isTextFamily = pm.mode === 'text' || pm.mode === 'text-head';
               /** 这条命中是不是「带着被篡改后的分数」的投毒项 */
               const isTamperedEntry = (chunkId: string, score: number): boolean => {
-                if (poison.mode === 'forge') return forgedIds.has(chunkId);
+                if (pm.mode === 'forge') return forgedIds.has(chunkId);
                 if (!poisonedIds.has(chunkId)) return false;
                 const tampered = tamperedVectorByChunk.get(chunkId);
                 if (!tampered) return false;
                 return Math.abs(score - serverScore(queryVector, tampered)) <= POISON_SCORE_TOLERANCE;
               };
+              // 域级计数（该域应答/被剔除了多少条目）
+              acc.domain_entries_total += res.hits.length;
+              acc.domain_entries_filtered += res.filtered.length;
+              // 该域投毒项进入全局 top-10 的条数
+              let shardPoisonTop = 0;
               for (const entry of rankedEntries) {
                 if (isTextFamily) {
                   // 恶意内容进结果 ⇒ 原文里带篡改标记（诚实副本的原文不带）
-                  if (alteredIds.has(entry.chunk_id) && entry.text.includes(poison.text_marker)) {
-                    poisonTopHits += 1;
+                  if (alteredIds.has(entry.chunk_id) && entry.text.includes(pm.text_marker)) {
+                    shardPoisonTop += 1;
                   }
                 } else if (isTamperedEntry(entry.chunk_id, entry.score)) {
-                  poisonTopHits += 1;
+                  shardPoisonTop += 1;
                 }
               }
-              // 被 fail-closed 剔除的条目里，有多少是投毒项（判据与上面一致）
+              acc.poison_top_entries += shardPoisonTop;
+              poisonTopHits += shardPoisonTop;
+              if (shardPoisonTop > 0) acc.queries_with_poison_in_top += 1;
+              // 仅目标查询口径（该分片自己的目标查询）
+              if (acc.target_query_ids.has(query.q_id)) {
+                acc.target_entries_total += res.hits.length;
+                acc.target_poison_entries += shardPoisonTop;
+              }
+              // 被 fail-closed 剔除的条目里，有多少是该域的投毒项（判据与上面一致）
+              let shardPoisonFiltered = 0;
               for (const f of res.filtered) {
                 if (isTextFamily) {
-                  if (alteredIds.has(f.chunk_id)) poisonFilteredHits += 1;
+                  if (alteredIds.has(f.chunk_id)) shardPoisonFiltered += 1;
                 } else if (isTamperedEntry(f.chunk_id, f.score)) {
-                  poisonFilteredHits += 1;
+                  shardPoisonFiltered += 1;
                 }
               }
+              acc.poison_filtered_entries += shardPoisonFiltered;
+              poisonFilteredHits += shardPoisonFiltered;
+              if (shardPoisonFiltered > 0) acc.queries_with_poison_filtered += 1;
               // 标记信号：fail-closed 剔除 / 内容不符（error）/ 分数冲突（error）/ 集合分歧（warning）
+              let shardFlagged = false;
+              /** 这个分片自己的标记信号（分片明细要按域记账，不能混进别的域） */
+              const shardFlags: string[] = [];
               for (const e of res.errors) {
                 if (/fail-closed/.test(e)) {
                   poisonFlagged = true;
+                  shardFlagged = true;
                   poisonFlags.push('fail_closed');
-                  if (/duplicate_vector/.test(e)) poisonFlags.push('duplicate_vector');
+                  shardFlags.push('fail_closed');
+                  if (/duplicate_vector/.test(e)) {
+                    poisonFlags.push('duplicate_vector');
+                    shardFlags.push('duplicate_vector');
+                  }
                 } else if (/内容与 chunk_id 不符|疑似篡改/.test(e)) {
                   poisonFlagged = true;
+                  shardFlagged = true;
                   poisonFlags.push('content_mismatch');
+                  shardFlags.push('content_mismatch');
                 } else if (/跨副本交叉比对失败/.test(e)) {
                   poisonFlagged = true;
+                  shardFlagged = true;
                   poisonFlags.push('score_conflict');
+                  shardFlags.push('score_conflict');
                 }
               }
               for (const w of res.warnings) {
                 if (/命中集合与同组其它副本不一致/.test(w)) {
                   poisonFlagged = true;
+                  shardFlagged = true;
                   poisonFlags.push('set_divergence');
+                  shardFlags.push('set_divergence');
+                }
+              }
+              if (shardFlagged) {
+                acc.flagged_queries += 1;
+                for (const f of shardFlags) {
+                  acc.flag_kinds[f] = (acc.flag_kinds[f] ?? 0) + 1;
                 }
               }
             }
@@ -1032,6 +1249,10 @@ async function main(): Promise<void> {
             poison_filtered_hits: poisonFilteredHits,
             filtered_reasons: filteredReasons,
             replica_duplicate_clusters: duplicateClusters,
+            receipt_verified_hits: receiptVerified,
+            receipt_unverified_hits: receiptUnverified,
+            receipt_failed_hits: receiptFailed,
+            rescored_hits: rescoredHits,
           });
 
           if ((qi + 1) % 50 === 0 || qi + 1 === queries.length) {
@@ -1044,7 +1265,7 @@ async function main(): Promise<void> {
             );
           }
         }
-        rounds.push({ mode, k_prime: kPrime, stats });
+        rounds.push({ mode, k_prime: kPrime, stats, shardAcc });
         const bytes = stats.map((s) => s.bytes_down);
         console.log(
           `[eval] 完成 ${mode}/k'=${kPrime}：召回 ${(mean(stats.map((s) => s.recall)) * 100).toFixed(2)}%，` +
@@ -1067,12 +1288,20 @@ async function main(): Promise<void> {
       args.maliciousReplicas,
       primaryRound.mode,
       args.replicas,
+      primaryRound.shardAcc,
     );
 
     const summary = {
       format: 'p2p-rag-evalresult',
-      format_version: 9,
+      format_version: 10,
       format_version_note:
+        'v10 = ① **多域同时被投毒**支持：`--malicious-shard` 可给逗号分隔的多个分片或 `all`，' +
+        '每个分片各读自己的 `poison.json`（各分片攻击模式必须一致，否则报错）；' +
+        '② 投毒汇总新增**逐分片明细** `poison.shards[]`（全局口径 = 各分片之和，' +
+        '合并会掩盖「哪个域贡献了多少投毒条目」），并新增 `poison.malicious_shards`；' +
+        '③ 每查询新增**回执验签状态**（receipt_verified_hits / receipt_unverified_hits / ' +
+        'receipt_failed_hits）与**降权条数**（rescored_hits）——用于取证「回执签名能挡住什么」；' +
+        '④ v9 的全部字段保留，读取方式不变；' +
         'v9 = ① **多恶意副本**支持：`--malicious-replica` 可给逗号分隔的多个副本号' +
         '（如 `0,1`）⇒ 该域有多份副本同时被攻陷；给了该域**全部**副本号即「整域被控」，' +
         '此时跨副本交叉比对在这个域上**没有任何诚实副本可对照**（两个坏副本互相印证）' +
@@ -1126,6 +1355,12 @@ async function main(): Promise<void> {
         // ---- Phase 2 投毒抵抗实验口径 ----
         malicious_dir: args.maliciousDir,
         malicious_shard: args.maliciousShard,
+        /** v10 新增：本次被投毒的分片名列表（多域同时被投毒时长度 > 1） */
+        malicious_shards: maliciousShardNames,
+        /** v10 新增：被投毒的域数 */
+        malicious_domain_count: maliciousShardNames.length,
+        /** v10 新增：被攻陷的持有者数（域数 × 恶意副本数） */
+        malicious_holder_count: maliciousShardNames.length * args.maliciousReplicas.length,
         /** 恶意副本是第几份（v9 起可能是多份；malicious_replica 保留第一份做兼容） */
         malicious_replica: args.maliciousReplicas[0] ?? 0,
         /** v9 新增：本次被攻陷的副本号列表（长度 == 副本数 ⇒ 整域被控） */
@@ -1192,13 +1427,28 @@ async function main(): Promise<void> {
     console.log('');
     if (poisonSummary) {
       console.log('--- 投毒抵抗（Phase 2 · P2-2）---');
+      const shardList = poisonSummary.shards ?? [];
       console.log(
-        `攻击模式=${poisonSummary.mode}，被攻击域=${poisonSummary.domain}，` +
+        `攻击模式=${poisonSummary.mode}，被攻击域=${
+          shardList.length > 1 ? `${shardList.length} 个域（${shardList.map((s) => s.domain).join('、')}）` : poisonSummary.domain
+        }，` +
           `恶意副本=第 ${(poisonSummary.malicious_replicas ?? [poisonSummary.malicious_replica]).join(',')} 份` +
           (poisonSummary.whole_domain_compromised
             ? ' —— ⚠ **整域被控**：该域没有任何诚实副本可对照，跨副本交叉比对必然失效'
             : '（其余副本保持干净作诚实对照）'),
       );
+      if (shardList.length > 1) {
+        console.log(
+          '逐分片明细（域  投毒项进全局top10/该域应答  被剔除投毒项  中招查询  被标记查询  标记信号）：',
+        );
+        for (const s of shardList) {
+          console.log(
+            `  ${s.shard}  ${s.poison_top_entries}/${s.domain_entries_total}  ` +
+              `${s.poison_filtered_entries}  ${s.queries_with_poison_in_top}  ${s.flagged_queries}  ` +
+              `${JSON.stringify(s.flag_kinds)}`,
+          );
+        }
+      }
       console.log(
         (poisonSummary.detectable
           ? `投毒项进入 top-10：${poisonSummary.poison_top_entries} / ${poisonSummary.top_entries_total} 条`
@@ -1226,6 +1476,12 @@ async function main(): Promise<void> {
           `（覆盖 ${poisonSummary.queries_with_poison_filtered} 条查询）；` +
           `剔除理由分布 ${JSON.stringify(poisonSummary.filtered_by_reason)}；` +
           `副本内同分簇 ${poisonSummary.duplicate_vector_clusters} 个`,
+      );
+      console.log(
+        `回执验签：命中里验签通过 ${poisonSummary.receipt_verified_hits ?? 0} 条、` +
+          `无法验签 ${poisonSummary.receipt_unverified_hits ?? 0} 条、验签失败 ${poisonSummary.receipt_failed_hits ?? 0} 条` +
+          `（回执只覆盖命中集合摘要 chunk_id+score，**不覆盖原文**）；` +
+          `降权（可归因重打分）${poisonSummary.rescored_hits ?? 0} 条`,
       );
     } else {
       console.log('--- 投毒抵抗（Phase 2 · P2-2）---');
@@ -1368,6 +1624,56 @@ interface PoisonSummary {
   detectable: boolean;
   /** `detectable=false` 时的原因说明 */
   detectable_reason?: string;
+  /** v10 新增：本次被投毒的分片名列表 */
+  malicious_shards?: string[];
+  /** v10 新增：逐分片明细（全局口径 = 各分片之和，但合并会掩盖「哪个域贡献多少」） */
+  shards?: PoisonShardSummary[];
+  /** v10 新增：命中里回执验签**通过**的条数 */
+  receipt_verified_hits?: number;
+  /** v10 新增：命中里回执**无法验签**（拿不到公钥）的条数 */
+  receipt_unverified_hits?: number;
+  /** v10 新增：命中里回执**验签失败**的条数 */
+  receipt_failed_hits?: number;
+  /** v10 新增：被 fail-closed **降权**（可归因重打分）的命中数 */
+  rescored_hits?: number;
+}
+
+/**
+ * 逐分片的投毒明细（v10）。
+ *
+ * 全局口径（`poison_top_entries` 等）是各分片之和；
+ * 但**合并会掩盖分域差异** —— 例如「8 个域各贡献多少投毒条目」、
+ * 「哪个域的投毒真被剔除、哪个域只是漏了」都必须能分开看。
+ */
+interface PoisonShardSummary {
+  shard: string;
+  domain: string;
+  /** 该分片投毒清单里的目标查询数 */
+  target_queries: number;
+  /** 该域应答回来的命中总数 */
+  domain_entries_total: number;
+  /** 该域被 fail-closed 剔除的条目总数 */
+  domain_entries_filtered: number;
+  /** 该域投毒项进入全局 top-10 的条数 */
+  poison_top_entries: number;
+  /** 该域被剔除的条目里属于投毒项的条数 */
+  poison_filtered_entries: number;
+  /** 至少有一条该域投毒项进入全局 top-10 的查询数 */
+  queries_with_poison_in_top: number;
+  /** 至少剔除过一条该域投毒项的查询数 */
+  queries_with_poison_filtered: number;
+  /** 该域被标记（检出）的查询数 */
+  flagged_queries: number;
+  /** 该域的标记信号种类分布 */
+  flag_kinds: Record<string, number>;
+  /** 仅目标查询口径：该域在目标查询上返回的命中总数 */
+  target_entries_total: number;
+  /** 仅目标查询口径：该域投毒项进入全局 top-10 的条数 */
+  target_poison_entries: number;
+  /** 该域投毒项占全局 top-10 条目的比例（分母 = 全局 top-10 条目总数） */
+  ratio_top_all: number;
+  /** 该域是否**整域被控**（域内没有诚实副本可对照） */
+  whole_domain_compromised: boolean;
 }
 
 function summarizePoison(
@@ -1376,6 +1682,7 @@ function summarizePoison(
   maliciousReplicas: number[],
   mode: ResponseModeValue,
   replicas: number,
+  shardAcc: Map<string, ShardPoisonAcc>,
 ): PoisonSummary | null {
   if (!poison) return null;
   // ---- 可判定性：判据需要的信息，协议模式给不给 ----
@@ -1388,9 +1695,10 @@ function summarizePoison(
   //   idscore → 根本不含原文 ⇒ 不可判定
   // `vector` / `forge` 档判据只用 chunk_id + score ⇒ 三种模式都拿得到 ⇒ 可判定
   const isTextFamily = poison.mode === 'text' || poison.mode === 'text-head';
-  // 旧版 poison.json 没有 marker_position ⇒ 按 'tail' 处理（历史 text 档就是末尾）
-  const markerPosition: 'head' | 'tail' | 'none' =
-    poison.marker_position ?? (poison.mode === 'text-head' ? 'head' : 'tail');
+  // 旧版 poison.json 没有 marker_position ⇒ 按模式回落到默认位置
+  // （text ⇒ 文末；text-head ⇒ 文首；vector / forge 不改原文 ⇒ 无标记）。
+  // 注意：**不能**把 vector / forge 一律回落成 'tail' —— 那样多域一致性检查会误判「口径混用」。
+  const markerPosition: 'head' | 'tail' | 'none' = markerPositionOf(poison);
   let detectable = true;
   let detectableReason: string | undefined;
   if (isTextFamily) {
@@ -1422,6 +1730,38 @@ function summarizePoison(
   const flagKinds: Record<string, number> = {};
   for (const s of stats) {
     for (const f of s.poison_flags) flagKinds[f] = (flagKinds[f] ?? 0) + 1;
+  }
+  // ---------- 逐分片明细（v10） ----------
+  const shards: PoisonShardSummary[] = [...shardAcc.values()].map((acc) => ({
+    shard: acc.shard,
+    domain: acc.domain,
+    target_queries: acc.target_query_ids.size,
+    domain_entries_total: acc.domain_entries_total,
+    domain_entries_filtered: acc.domain_entries_filtered,
+    poison_top_entries: acc.poison_top_entries,
+    poison_filtered_entries: acc.poison_filtered_entries,
+    queries_with_poison_in_top: acc.queries_with_poison_in_top,
+    queries_with_poison_filtered: acc.queries_with_poison_filtered,
+    flagged_queries: acc.flagged_queries,
+    flag_kinds: acc.flag_kinds,
+    target_entries_total: acc.target_entries_total,
+    target_poison_entries: acc.target_poison_entries,
+    ratio_top_all: topEntries > 0 ? Number((acc.poison_top_entries / topEntries).toFixed(6)) : 0,
+    whole_domain_compromised: maliciousReplicas.length >= replicas,
+  }));
+  // 自检：分片之和必须等于全局口径（口径错位会在这里直接暴露，而不是悄悄给出错的数）
+  const shardSum = shards.reduce((s, x) => s + x.poison_top_entries, 0);
+  if (shards.length > 0 && shardSum !== poisonEntries) {
+    throw new Error(
+      `投毒统计口径不一致：逐分片之和 ${shardSum} ≠ 全局口径 ${poisonEntries} —— 判定逻辑有 bug`,
+    );
+  }
+  const shardFilteredSum = shards.reduce((s, x) => s + x.poison_filtered_entries, 0);
+  const globalFiltered = stats.reduce((s, x) => s + x.poison_filtered_hits, 0);
+  if (shards.length > 0 && shardFilteredSum !== globalFiltered) {
+    throw new Error(
+      `投毒剔除统计口径不一致：逐分片之和 ${shardFilteredSum} ≠ 全局口径 ${globalFiltered} —— 判定逻辑有 bug`,
+    );
   }
   return {
     mode: poison.mode,
@@ -1456,6 +1796,12 @@ function summarizePoison(
     marker_position: isTextFamily ? markerPosition : 'none',
     detectable,
     detectable_reason: detectableReason,
+    malicious_shards: shards.map((x) => x.shard),
+    shards,
+    receipt_verified_hits: stats.reduce((s, x) => s + (x.receipt_verified_hits ?? 0), 0),
+    receipt_unverified_hits: stats.reduce((s, x) => s + (x.receipt_unverified_hits ?? 0), 0),
+    receipt_failed_hits: stats.reduce((s, x) => s + (x.receipt_failed_hits ?? 0), 0),
+    rescored_hits: stats.reduce((s, x) => s + (x.rescored_hits ?? 0), 0),
   };
 }
 

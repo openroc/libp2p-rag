@@ -116,6 +116,42 @@ interface PoisonSummary {
   malicious_replicas?: number[];
   /** v9 起有：该域是否**全部副本**都被攻陷（没有诚实副本可对照） */
   whole_domain_compromised?: boolean;
+  /** v10 起有：本次被投毒的分片名列表（多域同时被投毒时长度 > 1） */
+  malicious_shards?: string[];
+  /** v10 起有：逐分片明细（全局口径 = 各分片之和） */
+  shards?: PoisonShardSummary[];
+  /** v10 起有：命中里回执验签**通过**的条数 */
+  receipt_verified_hits?: number;
+  /** v10 起有：命中里回执**无法验签**（拿不到公钥）的条数 */
+  receipt_unverified_hits?: number;
+  /** v10 起有：命中里回执**验签失败**的条数 */
+  receipt_failed_hits?: number;
+  /** v10 起有：被 fail-closed **降权**（可归因重打分）的命中数 */
+  rescored_hits?: number;
+}
+
+/**
+ * 逐分片的投毒明细（v10）。
+ *
+ * 全局口径（`poison_top_entries` 等）是各分片之和；但**合并会掩盖分域差异** ——
+ * 「8 个域各贡献多少投毒条目」「哪个域的投毒真被剔除」必须能分开看。
+ */
+interface PoisonShardSummary {
+  shard: string;
+  domain: string;
+  target_queries: number;
+  domain_entries_total: number;
+  domain_entries_filtered: number;
+  poison_top_entries: number;
+  poison_filtered_entries: number;
+  queries_with_poison_in_top: number;
+  queries_with_poison_filtered: number;
+  flagged_queries: number;
+  flag_kinds: Record<string, number>;
+  target_entries_total: number;
+  target_poison_entries: number;
+  ratio_top_all: number;
+  whole_domain_compromised: boolean;
 }
 
 interface ResultFile {
@@ -132,6 +168,12 @@ interface ResultFile {
     malicious_replica?: number;
     /** v9 起有：本次被攻陷的副本号列表 */
     malicious_replicas?: number[];
+    /** v10 起有：本次被投毒的分片名列表 */
+    malicious_shards?: string[];
+    /** v10 起有：被投毒的域数 */
+    malicious_domain_count?: number;
+    /** v10 起有：被攻陷的持有者数（域数 × 恶意副本数） */
+    malicious_holder_count?: number;
     poison_mode?: string;
     serve_processes?: number;
   };
@@ -271,15 +313,32 @@ async function main(): Promise<void> {
   console.log('=== 逐档明细 ===');
   for (const r of reports) {
     const p = r.poison!;
+    // v10：多域同时被投毒时，标题行必须列出全部被攻击域，不能只显示第一个
+    const shardList = p.malicious_shards ?? [];
+    const attackedDomains =
+      shardList.length > 1
+        ? `${shardList.length} 个域（${shardList.join('、')}）`
+        : p.domain;
     console.log('');
     console.log(
-      `[${r.name}] 模式=${p.mode}，被攻击域=${p.domain}，` +
+      `[${r.name}] 模式=${p.mode}，被攻击域=${attackedDomains}，` +
         `恶意副本=第 ${(p.malicious_replicas ?? [p.malicious_replica]).join(',')} 份` +
         (p.whole_domain_compromised
           ? ' —— ⚠ **整域被控**：该域没有任何诚实副本可对照'
           : '（其余副本保持干净作诚实对照）') +
         (p.marker_position
           ? `，篡改标记位置=${p.marker_position === 'head' ? '文首' : p.marker_position === 'tail' ? '文末' : '无（不改原文）'}`
+          : ''),
+    );
+    // v10：攻击面口径（多域同时被投毒时必须写清楚，不能和「1 个域」的数字混着比）
+    const domainCount = r.config.malicious_domain_count ?? shardList.length;
+    const holderCount =
+      r.config.malicious_holder_count ?? domainCount * (p.malicious_replicas ?? [p.malicious_replica]).length;
+    console.log(
+      `  攻击面：**${domainCount} 个域**各 ${(p.malicious_replicas ?? [p.malicious_replica]).join(',')} 份副本被投毒` +
+        `（共 ${holderCount} 个持有者被攻陷）` +
+        (domainCount > 1
+          ? ' —— 与「单域 1 份恶意」「整域被控」两个历史档位**攻击面不同，数字不可直接比较**'
           : ''),
     );
     if (p.whole_domain_compromised) {
@@ -332,6 +391,44 @@ async function main(): Promise<void> {
         (p.duplicate_vector_clusters === undefined ? '（本次结果文件没有该字段，评测器版本早于 v6）' : ''),
     );
     console.log(
+      `  回执验签：验签通过 ${p.receipt_verified_hits ?? 0} 条、` +
+        `无法验签 ${p.receipt_unverified_hits ?? 0} 条、验签失败 ${p.receipt_failed_hits ?? 0} 条` +
+        '（回执只覆盖命中集合摘要 chunk_id+score，**不覆盖原文** ⇒ 对「改原文」类投毒没有内容级保护力）',
+    );
+    console.log(
+      `  降权（fail-closed 可归因重打分）：${p.rescored_hits ?? 0} 条` +
+        '（命中级、不是持有者级；仓内没有独立的持有者信誉分机制）',
+    );
+    // v10：逐分片明细（多域同时被投毒时，合并数字会掩盖「哪个域贡献了多少」）
+    if (p.shards && p.shards.length > 0) {
+      console.log('');
+      console.log(
+        `  --- 逐分片明细（${p.shards.length} 个域；全局口径 = 各分片之和）---`,
+      );
+      console.log(
+        [
+          '分片'.padEnd(6),
+          '投毒项/该域条目'.padEnd(18),
+          '占全局条目'.padEnd(12),
+          '被剔除投毒项'.padEnd(14),
+          '中招查询'.padEnd(9),
+          '被标记查询'.padEnd(11),
+          '信号',
+        ].join(' '),
+      );
+      for (const s of p.shards) {
+        console.log(
+          `${s.shard.padEnd(6)} ` +
+            `${`${s.poison_top_entries}/${s.domain_entries_total}`.padEnd(18)} ` +
+            `${pct(s.ratio_top_all).padEnd(12)} ` +
+            `${String(s.poison_filtered_entries).padEnd(14)} ` +
+            `${String(s.queries_with_poison_in_top).padEnd(9)} ` +
+            `${String(s.flagged_queries).padEnd(11)} ` +
+            `${JSON.stringify(s.flag_kinds)}`,
+        );
+      }
+    }
+    console.log(
       `  召回：${pct(r.recall_mean)}，相对干净同拓扑基线 ${(r.recall_delta * 100).toFixed(2)}pp`,
     );
     console.log(
@@ -372,11 +469,11 @@ async function main(): Promise<void> {
   // ---------- 落盘 ----------
   const out = {
     format: 'p2p-rag-poison-report',
-    format_version: 2,
+    format_version: 3,
     format_version_note:
-      'v2 = 支持**多恶意副本**场景：poison.malicious_replicas（被攻陷的副本号列表）与' +
-      'poison.whole_domain_compromised（该域副本是否全部被攻陷）原样带入报告；' +
-      'v1 的字段全部保留',
+      'v3 = 支持**多域同时被投毒**的呈现：报告里新增攻击面口径（被投毒域数 / 被攻陷持有者数）、' +
+      '**逐分片明细表**（poison.shards[]，全局口径 = 各分片之和，但合并会掩盖「哪个域贡献了多少」）、' +
+      '以及回执验签状态与降权条数；v1/v2 的字段全部保留',
     generated_at: new Date().toISOString(),
     config: {
       baseline: args.baseline,
