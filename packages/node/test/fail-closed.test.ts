@@ -31,8 +31,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { Corpus } from '../../core/src/index.ts';
-import type { ChunkRecord } from '../../core/src/types.ts';
+import { Corpus } from '../src/core.ts';
+import type { ChunkRecord } from '../src/core.ts';
 import { queryDomain } from '../src/client.ts';
 import { generateCorpus } from '../src/corpus_gen.ts';
 import { RagNode } from '../src/node.ts';

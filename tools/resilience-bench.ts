@@ -40,8 +40,8 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-import { loadCorpus } from '../packages/core/src/index.ts';
-import type { CorpusManifest } from '../packages/core/src/types.ts';
+import { loadCorpus } from '../packages/node/src/core.ts';
+import type { CorpusManifest } from '../packages/node/src/core.ts';
 import { queryDomain } from '../packages/node/src/client.ts';
 import type { QueryOptions, QueryResult } from '../packages/node/src/client.ts';
 import { createClientMetrics, percentile } from '../packages/node/src/metrics.ts';

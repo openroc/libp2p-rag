@@ -34,9 +34,9 @@ import { mkdir, open, readdir, readFile, stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { join, relative } from 'node:path';
 
-import { chunkText } from '../../core/src/chunking.ts';
-import { chunkId, chunkerFp, embedFp, type EmbedSpec } from '../../core/src/contract.ts';
-import type { ChunkRecord, CorpusManifest } from '../../core/src/types.ts';
+import { chunkText } from './core.ts';
+import { chunkId, chunkerFp, embedFp, type EmbedSpec } from './core.ts';
+import type { ChunkRecord, CorpusManifest } from './core.ts';
 
 /** 导入方的一条原始记录 */
 export interface ImportRecord {

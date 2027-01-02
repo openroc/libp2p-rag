@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { loadCorpus } from '../../core/src/index.ts';
+import { loadCorpus } from '../src/core.ts';
 import { buildAdvert, checkAdvert, parseAdvert } from '../src/advert.ts';
 import { writeCorpus } from '../src/corpus_gen.ts';
 import { merkleRoot } from '../src/merkle.ts';

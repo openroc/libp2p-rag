@@ -17,7 +17,7 @@ import { test } from 'node:test';
 
 import { peerIdFromString } from '@libp2p/peer-id';
 
-import { Corpus } from '../../core/src/index.ts';
+import { Corpus } from '../src/core.ts';
 import { buildAdvert } from '../src/advert.ts';
 import type { Advert } from '../src/advert.ts';
 import { queryDomain } from '../src/client.ts';

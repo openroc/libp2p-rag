@@ -42,7 +42,7 @@ import { dirname, join } from 'node:path';
 import { queryDomain } from '../packages/node/src/client.ts';
 import { createClientMetrics, percentile } from '../packages/node/src/metrics.ts';
 import { RagNode } from '../packages/node/src/node.ts';
-import type { CorpusManifest } from '../packages/core/src/types.ts';
+import type { CorpusManifest } from '../packages/node/src/core.ts';
 
 const REPO = process.cwd();
 const CLI = join(REPO, 'packages', 'node', 'src', 'cli.ts');

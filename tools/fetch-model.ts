@@ -48,7 +48,7 @@ import { Readable } from 'node:stream';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { embedFp } from '../packages/core/src/contract.ts';
+import { embedFp } from '../packages/node/src/core.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 

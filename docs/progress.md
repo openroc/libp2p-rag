@@ -3,7 +3,24 @@
 > **本文件是开发进度跟踪表，每完成一轮工作就更新一次。**
 > 口径基准：`docs/p2p-rag-design.md`（方案设计）与其 §8 分阶段路线。
 > 实测数字一律来自本机真实运行（真实 libp2p/TCP、真实语料），**不接受估算模型输出冒充实测**。
-> 最后更新：2027-01-02（第 30 轮 —— **分层解耦：依赖倒置 + 六层拆分**：
+> 最后更新：2027-01-02（第 31 轮 —— **core 门面收口：全仓只剩一处引用 `packages/core`**：
+> 用户说「继续」⇒ 接着第 30 轮把剩下的耦合点收尾：D6（相对路径直连 core 源码）本轮闭合，
+> D5（`protocol.ts` 混装）**经评估明确不拆**（理由见 §4「第 31 轮」）。
+> ① **改动**：新增 `packages/node/src/core.ts` 门面（**全仓唯一**允许直接引用
+> `packages/core/src/*` 的位置），把 `packages/node`（6 个 src + 9 个测试）与 `tools/`（12 个脚本）
+> 共 **43 条 import 语句（分布在 27 个文件）**全部改走门面 ⇒ core 的文件布局 / 导出名变动只影响这一个文件；
+> ② **为什么不改「包名解析」**（给 core 加 package.json、靠 workspaces 软链进 node_modules）：
+> **实测** Node v24.23.0 拒绝执行 `node_modules` 下的 `.ts`
+> （`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`，探针 `.probe/nm-probe/`，不进交付物），
+> 而本仓坚持「不打包、直接 `node` 跑 `.ts`」⇒ 改包名解析必须先引入编译产物，
+> 那是**改打包方式**，超出解耦范围；
+> ③ **验证**：`tsc --noEmit` **0 错误**、`npm test` **126/126 全绿**（无新增 / 修改任何断言）、
+> import 图断言 **6 条全绿**（新增「core 门面唯一性」「门面无反向依赖」两条）、
+> 冷发现复测 Gate **PASS 2239ms**（第 30 轮 2229ms / 第 26.5 轮 2387ms，逐档同形）；
+> ④ **本轮未动**：协议字段、默认值、测试断言、`packages/core` 自身、`protocol.ts`（D5）；
+> 三条未决口径（capability token 错误码 / T6 撤销窗口 / 信誉分是否进协议字段）仍不碰。
+>
+> 上一轮（第 30 轮 —— **分层解耦：依赖倒置 + 六层拆分**：
 > 用户要求「详细梳理代码的逻辑关系，然后做分层解耦优化」；本轮是**纯结构重构** ——
 > 协议字段、默认值、测试断言一律不动，**行为等价是硬判据**。
 > ① **梳理结论（改动前的 import 依赖图）**：`packages/core` 零第三方依赖、层次天然干净；
@@ -39,7 +56,7 @@
 > ⑧ **本轮未动**：协议层（`protocol.ts` / `advert.ts`）与 `packages/core` 保持原样；
 > 「`node` 走相对路径引 core 源码」这条也未动（改它会牵动 `core` 的零依赖边界与打包方式，超出本轮范围）。
 >
-> 上一轮（第 26.5 轮 —— **冷发现修法落地：默认公告周期 30s → 1s**：
+> 上上轮（第 26.5 轮 —— **冷发现修法落地：默认公告周期 30s → 1s**：
 > 用户拍板「① 公告周期默认降到 1s（冷 Gate 转 PASS）」，第 26 轮悬置的冷发现矛盾就此闭环。
 > ① **默认公告周期写进代码**（不只是写文档）：
 > `packages/node/src/advert.ts` 新增 `DEFAULT_NODE_ANNOUNCE_INTERVAL_MS = 1_000`（节点自身默认），
@@ -301,6 +318,14 @@ L1 观测（`metrics.ts`、`replica.ts`）/ L0 纯函数核（`packages/core`）
 `tsc --noEmit` 0 错误、`npm test` **126/126 全绿**（无新增/修改断言），
 冷发现复测与第 26.5 轮基线**逐档一致**（Gate PASS 2387 → 2229ms，settled 5/5 → 5/5）。
 **capability token / T6 撤销窗口 / 信誉分进协议字段这三条口径仍未决，本轮刻意不碰**。
+**第 31 轮把 core 的引用收敛到唯一一处**：新增 `packages/node/src/core.ts` 门面，
+`packages/node`（6 个 src + 9 个测试）与 `tools/`（12 个脚本）共 **43 条 import 语句（27 个文件）**
+`../../core/src/*` 直连全部改走门面 ⇒ **全仓只剩这一处知道 core 的文件布局**。
+**为什么不用包名解析**（实测依据）：Node v24.23.0 拒绝剥离 `node_modules` 下的 `.ts`
+（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`），而本仓不打包 ⇒ 保持相对路径、收敛到一处。
+`protocol.ts` 的混装（D5）经评估**明确不拆**（没有消费者只需要子集，拆分是纯 churn）。
+`tsc --noEmit` 0 错误、`npm test` **126/126 全绿**、import 图断言 **6 条全绿**、
+冷发现复测 Gate **PASS 2239ms**（逐档同形）。
 
 ---
 
@@ -323,6 +348,7 @@ L1 观测（`metrics.ts`、`replica.ts`）/ L0 纯函数核（`packages/core`）
 | **P1 韧性开关「推荐默认值」定案 + 跨进程口径回归（第 29 轮）** | ✅ 完成 | `packages/node/src/resilience.ts`（5 个 `DEFAULT_*` 常量）+ `packages/node/test/resilience.test.ts`（新增 4 条默认口径回归）+ `tools/eval-p2p.ts`（新增 `--resilience off\|default`）+ `evalset/result-r29-resilience-{off,default}.json` + 设计文档 §7.3.4 | 默认值**写进代码**：`maxRetries=1` / `maxConcurrentPerPeer=1` / `minIntervalPerPeerMs=0` / `resultCacheTtlMs=0` / `coalesce=true`，每个数字都对应第 28 轮实测（重试 1 = 救回拐点；并发上限 1 = 0/8 ⇒ 8/8；间隔 0 = 并发上限已串行化且**未实测故不给数字**；缓存关 = 陈旧命中掩盖故障；合并开 = 只作用在途请求、**无陈旧代价**）。**这是测量口径变更** ⇒ 跨进程复测（真实 8 进程 / 520 条 / 8 域 / 三档响应模式，**同一份新代码**、只差这五个开关）确认新旧口径**热 p95 195→191ms、召回两边 97.50%、下行字节 full 159.1KB / snippet 92.1KB / idscore 21.5KB 逐档一致** ⇒ **既有 Gate 线不受影响**；旧口径基线靠 `--resilience off` 显式钉死（**不能靠「不传开关」拿旧基线**）；`tools/resilience-bench.ts` 的关闭基线全部显式钉死（`OFF_BASELINE`）保住对照能力；回归 **123/123**（119 → 123）；**无协议格式变更** |
 | **P1 默认公告周期 30s → 1s（第 26.5 轮）** | ✅ 完成 | `packages/node/src/advert.ts`（`DEFAULT_NODE_ANNOUNCE_INTERVAL_MS=1_000` + `LEGACY_ANNOUNCE_INTERVAL_FALLBACK_MS=30_000`）+ `packages/node/src/node.ts` + `packages/node/src/cli.ts` + `packages/node/test/announce-default.test.ts`（3 条）+ `tools/cold-discovery.ts`（`--announce-mode`）+ 设计文档 §7.3.5 | 默认公告周期**写进代码**（库 API 与 CLI 同一常量）；**协议层兜底值另立且保持 30s**（老公告回落值决定等待窗口，必须保守取大）；**无协议格式变更**；冷启动 p95 **3044ms（FAIL）→ 2387ms（PASS）**（settled 0/5 → 5/5、零候选硬失败 → 5/5 应答）；代价实测 **740 B → 23.6KB 每分钟每节点**（≈1.0GB/月/节点，不含 mesh 转发放大）；回归 **126/126** |
 | **代码分层解耦（第 30 轮）** | ✅ 完成 | `packages/node/src/{ports,libp2p-types,client-types,transport,discovery,dht,search-service,failclosed}.ts`（新增 8 个）+ `{client,node,replica,metrics}.ts`（改写）+ 设计文档 §4.6 | **依赖倒置**：`client.ts` 不再 import `node.ts`，只认 `ports.ts` 的 `ClientContext`（`RagNode` 结构上满足 ⇒ 调用方零改动）；**六层单向依赖、全仓无环**；`failclosed.ts` 从 `replica.ts` 分离（观测 vs 策略）；`search-service.ts` 承接服务端业务规则（签名用 `signDigest` 回调注入）；**不引入任何第三方 DI 容器**；**纯结构重构**（协议/默认值/测试断言全不动）；`tsc` 0 错误、回归 **126/126**、冷发现逐档一致（PASS 2387→2229ms） |
+| **core 门面收口（第 31 轮）** | ✅ 完成 | `packages/node/src/core.ts`（新增 1 个）+ 43 条 import 改写（27 个文件）+ 设计文档 §4.7 | **D6 闭合：全仓只剩一处知道 core 的文件布局** —— `packages/node`（6 个 src + 9 个测试）与 `tools/`（12 个脚本）全部改走门面；**不用包名解析**（实测 Node v24.23.0 拒绝剥离 `node_modules` 下的 `.ts`：`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`，且本仓「不打包」）；**D5（`protocol.ts` 混装）明确不拆**（没有消费者只需要子集，拆分是纯 churn）；`tsc` 0 错误、回归 **126/126**、import 图断言 **6 条全绿**、冷发现逐档一致（PASS 2229→2239ms） |
 | P1 超时/降级/重试 | ✅ 完成（降级部分） | `client.ts` `degraded` 字段 + 评测器 `unreachable_domains` | 降级**召回损失**已于 P2-2 实测（Gate PASS） |
 | **P2-1 复制 R≥2 + 跨副本交叉比对** | ✅ 完成 | `packages/node/src/replica.ts` + `test/replica.test.ts`（8 条）+ `tools/replica-demo.ts`（真实语料实跑） | 副本组标识 / 分数冲突 / 集合分歧 / 降级标记；真实 s00 分片 78,476 chunk × R=2 验证通过 |
 | P2-1 复制语料工具 | ✅ 完成 | `tools/replicate-corpus.ts` | link/copy 两种模式，chunk_id 不变；已产出 `corpus/shards-r2/{r0,r1}/{s00,s01}`（硬链接，零拷贝） |
@@ -391,7 +417,7 @@ L1 观测（`metrics.ts`、`replica.ts`）/ L0 纯函数核（`packages/core`）
 
 | 项 | 命令 | 期望 | 最近结果 |
 |---|---|---|---|
-| TS 全量 | `npm test` | 61/61 → 第 12 轮后 70/70 → 第 13 轮后 75/75 → 第 18 轮 89/89 → 第 19 轮 99/99 → 第 27 轮 114/114 → 第 28 轮 119/119 → 第 29 轮 123/123 → **第 26.5 轮 126/126** → **第 30 轮 126/126（重构后不变）** | ✅ **126/126** |
+| TS 全量 | `npm test` | 61/61 → 第 12 轮后 70/70 → 第 13 轮后 75/75 → 第 18 轮 89/89 → 第 19 轮 99/99 → 第 27 轮 114/114 → 第 28 轮 119/119 → 第 29 轮 123/123 → **第 26.5 轮 126/126** → **第 30 轮 126/126（重构后不变）** → **第 31 轮 126/126（core 门面收口后不变）** | ✅ **126/126** |
 | Python 契约 | `.venv/Scripts/python.exe tools/py-contract/test_contract.py` | 9/9 OK | ✅ |
 | 类型检查 | `npx tsc --noEmit` | 0 错误 | ✅ |
 | 跨进程取证 | `node tools/two-process-check.ts` | 全部检查通过 | ✅ |
@@ -399,6 +425,116 @@ L1 观测（`metrics.ts`、`replica.ts`）/ L0 纯函数核（`packages/core`）
 ---
 
 ## 4. 轮次记录
+
+### 第 31 轮 — core 门面收口：D6 闭合，D5 明确不拆
+
+**用户指令**：「继续」（承接第 30 轮分层解耦，收尾剩下的耦合点）。
+
+**性质**：**纯 import 路径重构**。协议字段、默认值、测试断言一律不动 ⇒ **行为等价是硬判据**。
+
+#### 4.1 起点：第 30 轮留下的两条耦合点
+
+| 编号 | 耦合点 | 第 30 轮的处理 |
+|---|---|---|
+| **D5** | `protocol.ts` 混装 wire 编解码 + 域哈希/topic + snippet + 请求校验 | 第 30 轮不动 → **本轮明确不拆**（理由见 §4.4） |
+| **D6** | `packages/node` 与 `tools/` 各自用 `../../core/src/*` 相对路径直连 core 源码 | 第 30 轮不动 → **本轮闭合**（做法见 §4.2 / §4.3） |
+
+改动前实测：**43 条**代码级 `core/src` import 语句散落在 **27 个文件**里：
+`packages/node/src`（6 个文件）、`packages/node/test`（9 个文件）、`tools/`（12 个文件）三处。
+
+#### 4.2 本轮改了什么：唯一门面 `packages/node/src/core.ts`
+
+新增一个门面模块，它是**全仓唯一**允许直接引用 `packages/core/src/*` 的位置：
+
+```ts
+// packages/node/src/core.ts（节选）
+export { Corpus, loadCorpus } from '../../core/src/index.ts';
+export { chunkId, chunkerFp, embedFp } from '../../core/src/contract.ts';
+export type { EmbedSpec } from '../../core/src/contract.ts';
+export { chunkText } from '../../core/src/chunking.ts';
+export type { ChunkRecord, CorpusManifest } from '../../core/src/types.ts';
+export { shardChunkId, shardDomain, shardIndexOf } from '../../core/src/shard.ts';
+export { loadChunkTexts, recallSummary } from '../../core/src/recall.ts';
+export type { GroundTruth, RecallKindSummary, RecallRow, RowMetrics } from '../../core/src/recall.ts';
+```
+
+43 条 import 语句全部改走门面（`packages/node` 用 `./core.ts` / `../src/core.ts`，
+`tools/` 用 `../packages/node/src/core.ts`，与 tools 既有的 `packages/node/src/*` 引用风格一致）。
+**导出面是显式白名单**（不是 `export *`）——门面只暴露真正被用到的能力，
+新增 core 能力时必须**先在门面导出**，其它模块不许再写 `core/src` 相对路径。
+
+#### 4.3 为什么不改成「包名解析」（给 core 加 package.json）
+
+看上去最正统的做法是给 `packages/core` 加 `package.json`、靠 root 的 `workspaces: ["packages/*"]`
+软链进 `node_modules`，然后 `import { Corpus } from '@p2p-rag/core'`。
+**这条路在本仓走不通，已实测**：
+
+```
+Error [ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING]: Stripping types is currently unsupported
+for files under node_modules, for ".../node_modules/fake-pkg/index.ts"
+```
+
+（探针 `.probe/nm-probe/`，Node v24.23.0，不进交付物。）
+Node 的原生类型剥离**拒绝执行 `node_modules` 下的 `.ts`**，而本仓坚持
+「不打包、直接 `node` 跑 `.ts`」⇒ 走包名解析就必须先引入编译产物（build 步骤），
+那是**改打包方式**，超出「解耦」范围，且会牵动 CI 与发布流程。
+⇒ 结论：**保持相对路径，但收敛到唯一一处**（门面）。core 的零第三方依赖边界一个字没动。
+
+#### 4.4 D5 为什么明确不拆（而不是「暂时不做」）
+
+`protocol.ts`（237 行）确实混装四件事：wire 编解码、域哈希/topic、snippet 截断、请求校验。
+但**没有任何消费者只需要其中一部分**：每个使用方（`transport.ts` / `search-service.ts` /
+`client.ts` / `node.ts` / `advert.ts`）都同时用到其中的多项，拆成 `protocol/wire.ts` +
+`protocol/validate.ts` 只会把 12 个导入点改成更多导入点，**收益低于回归风险**。
+⇒ 判定：**D5 从「待办耦合点」降级为「已知混合、有意保留」**，写进设计文档 §4.7，
+不再占用后续轮次的候选位。将来若出现「只用域哈希」的新消费者，再拆才有意义。
+
+#### 4.5 行为等价取证
+
+| 检查 | 结果 |
+|---|---|
+| `npx tsc --noEmit` | **0 错误** |
+| `npm test` | **126/126 全绿**（无新增 / 修改任何测试断言） |
+| import 图断言（`.probe/import-graph.ts`，不进交付物） | **6 条全绿**（新增两条，见下） |
+| 冷发现复测（`--announce-mode code-default`，真实 `s00` 语料 / 真实 libp2p+TCP / 每组 5 trial） | 见下表 |
+
+新增的两条断言（第 30 轮那 4 条之外）：
+
+| 断言 | 结果 |
+|---|---|
+| **core 门面唯一性**：除 `packages/node/src/core.ts` 外，全仓**没有任何**代码级 `core/src` 引用 | ✅ |
+| **门面无反向依赖**：门面只依赖 `packages/core/*`，不反向依赖上层 | ✅ |
+
+冷发现逐档对照（第 26.5 轮基线 / 第 30 轮 / 本轮）：
+
+| 档 | 指标 | 第 26.5 轮 | 第 30 轮 | 第 31 轮 | 判定 |
+|---|---|---|---|---|---|
+| — | `format_version` | 1 | 1 | 1 | 一致 |
+| — | Gate | PASS（2387ms） | PASS（2229ms） | **PASS（2239ms）** | 一致 |
+| `cold-start` | settled | 5/5 | 5/5 | **5/5** | 一致 |
+| `cold-start` | 发现 p50 / p95 | 1824 / 2387ms | 1833 / 2229ms | **1812 / 2239ms** | 抖动内 |
+| `cold-start` | 总耗时 p95 | 2578ms | 2404ms | **2428ms** | 抖动内 |
+| `no-cache` | 发现 p50 / p95 | 1528 / 1851ms | 1526 / 1838ms | **1511 / 1790ms** | 抖动内 |
+| — | 观察到的公告周期 | 1000ms（5/5） | 1000ms（5/5） | **1000ms（5/5）** | 一致 |
+| — | route / dht / candidates / errors | 逐档同形 | 逐档同形 | **逐档同形（errors=0，warnings=1）** | 一致 |
+
+⇒ **三档逐项同形，差异全部落在测量抖动内（≤ 6%），行为未变。**
+产物：`evalset/cold-r31-core-seam.json`（`evalset/` 整目录 gitignore，不入库）。
+
+#### 4.6 本轮刻意不碰的东西
+
+- **协议面与默认值**：协议字段、默认值、测试断言一个字没动。
+- **`packages/core` 自身**：分块 / 契约 / 语料 / 召回评测代码一字未改，零第三方依赖边界保持。
+- **`protocol.ts`（D5）**：理由见 §4.4，本轮明确不拆。
+- **三条未决口径**（capability token 错误码、T6 撤销窗口的数字与传播方式、
+  信誉分是否进协议字段，见 §5）：**重构不该顺手替你定**，本轮继续不碰。
+
+#### 4.7 改动清单
+
+**新增 1 个文件**：`packages/node/src/core.ts`（core 门面，显式白名单再导出）
+**改写 43 条 import 语句（27 个文件）**：6 个 src 模块（`cli` / `client` / `corpus_gen` / `import_corpus` / `node` /
+`search-service`）+ 9 个测试文件 + 12 个 `tools/` 脚本
+**文档**：设计文档新增 §4.7（core 门面 + D5 判定）；本文件回填顶部块 / §0 / §1 / §3 / §4
 
 ### 第 30 轮 — 分层解耦：依赖倒置 + 六层拆分
 

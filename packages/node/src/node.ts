@@ -29,8 +29,8 @@ import { multiaddr } from '@multiformats/multiaddr';
 import type { Stream } from '@libp2p/interface';
 import { createLibp2p } from 'libp2p';
 
-import { chunkId } from '../../core/src/contract.ts';
-import type { Corpus } from '../../core/src/index.ts';
+import { chunkId } from './core.ts';
+import type { Corpus } from './core.ts';
 import { buildAdvert, checkAdvert, parseAdvert, DEFAULT_NODE_ANNOUNCE_INTERVAL_MS } from './advert.ts';
 import type { Advert } from './advert.ts';
 import { domainCid } from './dht.ts';

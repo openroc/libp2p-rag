@@ -31,8 +31,8 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { loadChunkTexts, recallSummary } from '../packages/core/src/recall.ts';
-import type { GroundTruth, RecallKindSummary, RecallRow } from '../packages/core/src/recall.ts';
+import { loadChunkTexts, recallSummary } from '../packages/node/src/core.ts';
+import type { GroundTruth, RecallKindSummary, RecallRow } from '../packages/node/src/core.ts';
 
 interface Args {
   evalset: string;

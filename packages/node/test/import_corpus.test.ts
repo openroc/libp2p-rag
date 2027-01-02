@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { chunkId, embedFp } from '../../core/src/contract.ts';
+import { chunkId, embedFp } from '../src/core.ts';
 import { buildSnapshot, normalizeVector } from '../src/import_corpus.ts';
 
 const ACME_EMBED = {

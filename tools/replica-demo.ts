@@ -18,8 +18,8 @@
 
 import { join } from 'node:path';
 
-import { Corpus, loadCorpus } from '../packages/core/src/index.ts';
-import type { ChunkRecord } from '../packages/core/src/types.ts';
+import { Corpus, loadCorpus } from '../packages/node/src/core.ts';
+import type { ChunkRecord } from '../packages/node/src/core.ts';
 import { queryDomain } from '../packages/node/src/client.ts';
 import { Embedder } from '../packages/node/src/embed.ts';
 import { RagNode } from '../packages/node/src/node.ts';

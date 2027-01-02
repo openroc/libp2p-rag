@@ -13,7 +13,7 @@
  * 依赖方向：`node.ts` → `search-service.ts`（单向）。本文件不 import `node.ts`。
  */
 
-import type { Corpus } from '../../core/src/index.ts';
+import type { Corpus } from './core.ts';
 import type { NodeMetrics } from './metrics.ts';
 import {
   DEFAULT_RESPONSE_MODE,

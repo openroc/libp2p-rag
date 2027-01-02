@@ -42,7 +42,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 
-import { chunkId } from '../packages/core/src/contract.ts';
+import { chunkId } from '../packages/node/src/core.ts';
 import { Embedder } from '../packages/node/src/embed.ts';
 
 /**

@@ -15,8 +15,8 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { chunkId, chunkerFp, embedFp } from '../../core/src/contract.ts';
-import type { CorpusManifest, ChunkRecord } from '../../core/src/types.ts';
+import { chunkId, chunkerFp, embedFp } from './core.ts';
+import type { CorpusManifest, ChunkRecord } from './core.ts';
 
 export interface GenOptions {
   domain: string;

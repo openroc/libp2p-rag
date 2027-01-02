@@ -37,7 +37,7 @@
 import { peerIdFromString } from '@libp2p/peer-id';
 import { createHash } from 'node:crypto';
 
-import { chunkId } from '../../core/src/contract.ts';
+import { chunkId } from './core.ts';
 import {
   DEFAULT_RESPONSE_MODE,
   ResponseMode,

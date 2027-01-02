@@ -18,9 +18,9 @@ import { mkdir, open, readFile, writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 
-import { chunkId } from '../packages/core/src/contract.ts';
-import { shardDomain, shardIndexOf } from '../packages/core/src/shard.ts';
-import type { ChunkRecord, CorpusManifest } from '../packages/core/src/types.ts';
+import { chunkId } from '../packages/node/src/core.ts';
+import { shardDomain, shardIndexOf } from '../packages/node/src/core.ts';
+import type { ChunkRecord, CorpusManifest } from '../packages/node/src/core.ts';
 
 interface Args {
   corpus: string;

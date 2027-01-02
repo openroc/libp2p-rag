@@ -32,8 +32,8 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { loadCorpus } from '../../core/src/index.ts';
-import type { Corpus } from '../../core/src/index.ts';
+import { loadCorpus } from './core.ts';
+import type { Corpus } from './core.ts';
 import { DEFAULT_HOT_CACHE_TTL_MS, queryDomain } from './client.ts';
 import { topicQueryVector, writeCorpus } from './corpus_gen.ts';
 import { Embedder } from './embed.ts';

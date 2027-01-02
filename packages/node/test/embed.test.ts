@@ -8,8 +8,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { shardChunkId, shardDomain, shardIndexOf } from '../../core/src/shard.ts';
-import { chunkId } from '../../core/src/contract.ts';
+import { shardChunkId, shardDomain, shardIndexOf } from '../src/core.ts';
+import { chunkId } from '../src/core.ts';
 import { cosine, l2Normalize, normalizeForEmbedding } from '../src/embed.ts';
 
 test('normalizeForEmbedding：先小写化再去变音符号（顺序不能反）', () => {

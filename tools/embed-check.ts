@@ -27,7 +27,7 @@ import { createInterface } from 'node:readline';
 
 import { AutoModel, AutoTokenizer, env } from '@huggingface/transformers';
 
-import type { ChunkRecord } from '../packages/core/src/types.ts';
+import type { ChunkRecord } from '../packages/node/src/core.ts';
 
 const REPO_ROOT = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 

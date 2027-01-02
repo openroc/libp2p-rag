@@ -299,6 +299,54 @@ client.ts  ──import──▶  node.ts      ← 消费者依赖了被消费�
 
 ---
 
+### 4.7 core 门面（第 31 轮落地）
+
+第 30 轮把 `packages/node` 拆成六层后，还剩两条耦合点：D5（`protocol.ts` 混装）
+与 D6（`packages/node` 与 `tools/` 各自用 `../../core/src/*` 直连 core 源码）。第 31 轮处理 D6。
+
+**D6 的解法是「唯一门面」**：新增 `packages/node/src/core.ts`，它是**全仓唯一**允许直接引用
+`packages/core/src/*` 的位置（`packages/core` 自身除外）：
+
+```ts
+export { Corpus, loadCorpus } from '../../core/src/index.ts';
+export { chunkId, chunkerFp, embedFp } from '../../core/src/contract.ts';
+export type { EmbedSpec } from '../../core/src/contract.ts';
+export { chunkText } from '../../core/src/chunking.ts';
+export type { ChunkRecord, CorpusManifest } from '../../core/src/types.ts';
+export { shardChunkId, shardDomain, shardIndexOf } from '../../core/src/shard.ts';
+export { loadChunkTexts, recallSummary } from '../../core/src/recall.ts';
+export type { GroundTruth, RecallKindSummary, RecallRow, RowMetrics } from '../../core/src/recall.ts';
+```
+
+43 条 import 语句（6 个 src 模块 + 9 个测试文件 + 12 个 `tools/` 脚本，共 27 个文件）全部改走门面。
+**导出面是显式白名单**（不用 `export *`）：新增 core 能力必须先在门面导出，
+其它模块一律从门面取 —— 门面的存在意义就是「core 的布局知识只有一处」。
+
+**为什么不改成「包名解析」**（给 core 加 `package.json`、靠 workspaces 软链进 `node_modules`）：
+Node 的原生类型剥离**拒绝执行 `node_modules` 下的 `.ts`**，
+实测 `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`（Node v24.23.0）。
+本仓坚持「不打包、直接 `node` 跑 `.ts`」⇒ 走包名解析就必须先引入编译产物，
+那是**改打包方式**（会牵动 CI 与发布流程），超出解耦范围。
+故：**保持相对路径，收敛到唯一一处**，core 的零第三方依赖边界一字未动。
+
+**D5 明确不拆**：`protocol.ts`（237 行）混装 wire 编解码、域哈希/topic、snippet 截断、请求校验，
+但**没有消费者只需要其中一部分**（`transport` / `search-service` / `client` / `node` / `advert`
+各用其中多项）⇒ 拆分只会把 12 个导入点变成更多导入点，收益低于回归风险。
+判定：D5 从「待办耦合点」降级为「**已知混合、有意保留**」，不再占用后续轮次的候选位；
+将来出现「只用域哈希」的新消费者时再拆才有意义。
+
+**可验证性**（同第 30 轮的 `.probe/import-graph.ts`，不进交付物）在本轮新增两条断言：
+
+| 断言 | 结果 |
+|------|------|
+| **core 门面唯一性**：除门面外，全仓无任何代码级 `core/src` 引用 | ✅ |
+| **门面无反向依赖**：门面只依赖 `packages/core/*` | ✅ |
+
+验证口径见 `docs/progress.md` §4「第 31 轮」块（`tsc` 0 错误、`npm test` 126/126、
+冷发现三档逐项对照，证据文件 `evalset/cold-r31-core-seam.json`）。
+
+---
+
 ## 5. 关键工程决策（真正的难点都在这里）
 
 ### 5.1 嵌入一致性 —— 最大的静默故障源
