@@ -335,6 +335,12 @@ Node 的原生类型剥离**拒绝执行 `node_modules` 下的 `.ts`**，
 判定：D5 从「待办耦合点」降级为「**已知混合、有意保留**」，不再占用后续轮次的候选位；
 将来出现「只用域哈希」的新消费者时再拆才有意义。
 
+**代价（如实写清）**：只用到 core 召回口径的脚本（`tools/analyze-recall.ts`、
+`tools/degrade-report.ts`）现在也要经由 `packages/node/src/core.ts` 拿能力，
+方向上是「工具脚本 → node 包」而不是「→ core」。这是 `packages/core` 没有
+`package.json`、仓内又坚持不打包时的唯一可行形态（`tools/` 本来就依赖
+`packages/node/src/*`），不是回退，但读者需要知道。
+
 **可验证性**（同第 30 轮的 `.probe/import-graph.ts`，不进交付物）在本轮新增两条断言：
 
 | 断言 | 结果 |
